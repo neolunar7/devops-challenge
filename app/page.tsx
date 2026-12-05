@@ -3,20 +3,20 @@ import Link from "next/link";
 import { Suspense } from "react";
 import Table from "../components/table";
 import TablePlaceholder from "../components/table-placeholder";
-import prisma from "../lib/prisma";
+import { fetchCurrencies } from "../lib/currencies";
 
 // https://nextjs.org/docs/app/api-reference/file-conventions/route-segment-config#dynamic
 export const dynamic = "force-dynamic";
 
 export default async function Home() {
-  const currencies = await prisma.currencies.findMany();
+  const { currencies, durationMs } = await fetchCurrencies();
   return (
     <main className="relative flex min-h-screen flex-col items-center justify-center">
       <h1 className="py-4 bg-linear-to-br from-black via-cosmos to-moonpay bg-clip-text text-center font-bold tracking-tight text-transparent text-6xl md:text-7xl inline-block">
         LatestPrices
       </h1>
       <Suspense fallback={<TablePlaceholder />}>
-        <Table currencies={currencies} />
+        <Table currencies={currencies} durationMs={durationMs} />
       </Suspense>
       <p className="font-light text-gray-600 w-full max-w-lg text-center mt-6">
         <Link

@@ -1,0 +1,67 @@
+# Deploys main: builds and pushes images tagged with the commit, upgrades the
+# Helm release through the cluster's DNS endpoint (the migration hook runs
+# first), smoke-checks the public URL, and rolls back if anything fails.
+# Terraform apply is not here; it stays manual.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # WIF token for ci-deploy
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: projects/448818670185/locations/global/workloadIdentityPools/github/providers/github
+          service_account: ci-deploy@moonpay-challenge-pc.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          install_components: gke-gcloud-auth-plugin,kubectl
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.15.7
+          terraform_wrapper: false # make reads `terraform output -json`
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Backend only: the Makefile reads infra/main's outputs from the state.
+      - run: terraform -chdir=infra/main init -input=false
+
+      - name: build and push app and migrate images tagged with the short commit SHA
+        run: make build
+
+      # helm --rollback-on-failure restores the previous release if the
+      # migration Job or the rollout fails.
+      - name: helm upgrade
+        run: make deploy
+
+      - name: smoke check
+        id: smoke
+        run: |
+          url="https://$(terraform -chdir=infra/main output -raw hostname)/"
+          for i in $(seq 1 12); do
+            body=$(curl -fsS --max-time 10 "$url" || true)
+            if grep -q Bitcoin <<<"$body"; then echo "OK: $url shows Bitcoin"; exit 0; fi
+            echo "waiting for $url ($i/12)"; sleep 10
+          done
+          echo "FAILED: $url does not show Bitcoin" >&2; exit 1
+
+      # Covers a release that deployed but does not serve.
+      - name: roll back on a failed smoke check
+        if: failure() && steps.smoke.outcome == 'failure'
+        run: helm rollback currencies --namespace currencies --wait

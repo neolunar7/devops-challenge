@@ -1,0 +1,12 @@
+# Proposes digest bumps as pull requests, so the pinned base image and actions
+# stay current and each bump goes through the CI scan before it ships.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

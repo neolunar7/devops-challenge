@@ -125,9 +125,33 @@ The pods reach Google APIs through Private Google Access. There is no Cloud NAT,
 
 **Containers run locked down.** Every container runs as UID 1000 with a read-only root filesystem, no privilege escalation, no capabilities, and the `RuntimeDefault` seccomp profile. The app writes only to `emptyDir` volumes at `/tmp` and `/app/.next/cache`.
 
+### CI/CD
+
+GitHub Actions authenticates to Google Cloud through Workload Identity Federation. No service account key exists. `infra/bootstrap` creates the pool, a provider that accepts tokens only from this repository (by its numeric ID), and two service accounts:
+
+| Account | Used by | Can |
+| --- | --- | --- |
+| `ci-plan` | every workflow in the repo, pull requests included | read the project (`roles/viewer`) and the Terraform state |
+| `ci-deploy` | workflows running on `main` only | push to Artifact Registry, deploy to GKE (`roles/container.developer`), read the Terraform state |
+
+A pull request's author controls the workflow file it runs, so pull requests get only the read-only account. The DB password is passed to Cloud SQL and Secret Manager through write-only arguments, so it is not in the Terraform state that `ci-plan` can read.
+
+`.github/workflows/ci.yml` runs on pull requests:
+
+- `pnpm lint` and `pnpm typecheck`.
+- Builds both images and scans them with Trivy. The job fails on any HIGH or CRITICAL finding that has a fix.
+- `helm lint --strict` and `helm template` with placeholder values.
+- `terraform fmt -check`, `validate`, and `plan` on `infra/main`. The plan is posted as a PR comment.
+
+`.github/workflows/deploy.yml` runs on every push to `main`. It runs `make build` and `make deploy`, so CI deploys exactly the way a person does. The migration hook runs before the rollout. `helm --rollback-on-failure` restores the previous release if the migration or the rollout fails. If the release deploys but the URL does not show `Bitcoin`, the workflow runs `helm rollback`.
+
+`terraform apply` is not in CI. Infrastructure changes are reviewed in the PR's plan comment and applied by hand with `make infra`.
+
+Every action is pinned to a commit SHA, not a tag, because a moved tag would run new code with the deploy account.
+
 ### What a real production setup would add
 
-- A CI/CD pipeline that builds, scans, and deploys on merge, using Workload Identity Federation instead of local credentials.
+- A required-reviewer rule on the `production` environment, so a person approves each deploy.
 - A real domain in Cloud DNS instead of `sslip.io`.
 - A Cloud Armor policy on the load balancer.
 - Binary Authorization, so the cluster runs only signed images.

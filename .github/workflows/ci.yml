@@ -1,0 +1,143 @@
+# Pull request checks. No step here can write to GCP: the only cloud identity
+# is ci-plan (read-only), because a PR's author controls this file's contents.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  WIF_PROVIDER: projects/448818670185/locations/global/workloadIdentityPools/github/providers/github
+  PLAN_SA: ci-plan@moonpay-challenge-pc.iam.gserviceaccount.com
+
+jobs:
+  app:
+    name: lint + typecheck
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.9
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+
+  image:
+    name: docker build + scan
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [runner, migrator]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          platforms: linux/amd64
+          load: true
+          tags: ci/${{ matrix.target }}:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+      # Fails on HIGH or CRITICAL findings that have a fix available.
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ci/${{ matrix.target }}:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+
+  helm:
+    name: helm lint + template
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      # The chart's required values, with placeholders.
+      - run: |
+          cat > /tmp/ci-values.yaml <<'VALUES'
+          image: {app: example/app:ci, migrate: example/migrate:ci}
+          gsaEmail: app@example.iam.gserviceaccount.com
+          cloudsqlConnectionName: project:region:instance
+          dbUrlSecret: projects/p/secrets/s/versions/latest
+          staticIpName: ip
+          hostname: ci.example.com
+          certmapName: certmap
+          psaCidr: 10.30.0.0/20
+          VALUES
+      - run: helm lint deploy/helm/currencies -f /tmp/ci-values.yaml --strict
+      - run: helm template currencies deploy/helm/currencies -n currencies -f /tmp/ci-values.yaml > /dev/null
+
+  terraform:
+    name: terraform fmt + validate + plan
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # WIF token for ci-plan
+      pull-requests: write # plan comment
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.15.7
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive -diff infra
+      - run: |
+          terraform -chdir=infra/bootstrap init -backend=false -input=false
+          terraform -chdir=infra/bootstrap validate
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.PLAN_SA }}
+      - run: terraform -chdir=infra/main init -input=false
+      - run: terraform -chdir=infra/main validate
+      # -lock=false: ci-plan can read the state but not write the lock file.
+      - id: plan
+        run: |
+          set +e
+          terraform -chdir=infra/main plan -lock=false -input=false -no-color -detailed-exitcode > plan.txt 2>&1
+          code=$?
+          cat plan.txt
+          echo "exitcode=$code" >> "$GITHUB_OUTPUT"
+          # 0 = no changes, 2 = changes; both are a successful plan.
+          [ "$code" = 0 ] || [ "$code" = 2 ]
+      - if: always() && steps.plan.outputs.exitcode != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          CODE: ${{ steps.plan.outputs.exitcode }}
+        run: |
+          case "$CODE" in 0) status="no changes";; 2) status="changes";; *) status="FAILED";; esac
+          summary=$(grep -E '^(Plan:|No changes\.|Error:)' plan.txt | head -5)
+          {
+            echo "### terraform plan \`infra/main\`: $status"
+            echo
+            echo "${summary:-see the job log}"
+            echo
+            echo "<details><summary>full plan</summary>"
+            echo
+            echo '```'
+            tail -c 60000 plan.txt
+            echo '```'
+            echo "</details>"
+            echo
+            echo "_${GITHUB_SHA::7} · apply stays manual (\`make infra\`)_"
+          } > comment.md
+          gh pr comment "$PR" --edit-last --create-if-none --body-file comment.md

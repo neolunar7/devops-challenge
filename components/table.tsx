@@ -10,19 +10,17 @@ type Props = {
       price: boolean;
     };
   }>[];
+  durationMs: number;
 };
 
-export default async function Table({ currencies }: Props) {
-  const startTime = Date.now();
-  const duration = Date.now() - startTime;
-
+export default async function Table({ currencies, durationMs }: Props) {
   return (
     <div className="bg-white/30 p-12 shadow-xl ring-1 ring-gray-900/5 rounded-lg backdrop-blur-lg max-w-xl mx-auto w-full">
       <div className="flex justify-between items-center mb-4">
         <div className="space-y-1">
           <h2 className="text-xl font-medium">Recent Currencies</h2>
           <p className="text-sm text-gray-500">
-            Fetched {currencies.length} currencies in {duration}ms
+            Fetched {currencies.length} currencies in {durationMs}ms
           </p>
         </div>
       </div>

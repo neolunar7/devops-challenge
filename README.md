@@ -115,7 +115,7 @@ The pods reach Google APIs through Private Google Access. There is no Cloud NAT,
 
 **DNS survives a zone loss.** The cluster runs NodeLocal DNSCache, a DNS cache on every node. Both `kube-dns` replicas can run in one zone, and the zonal control plane cannot move them if that zone is lost. With the node cache, names outside the cluster, such as `sqladmin.googleapis.com` that the Cloud SQL proxy needs, resolve through the node's metadata server without `kube-dns`.
 
-**Measured with `scripts/prove.sh zone-loss`.** Draining both nodes in zone f during a request loop gave 0 failures in 219 requests. A Cloud SQL HA failover is not seamless. The app returned HTTP 500 for about 6 seconds (7 of 282 requests) while the standby took over, then recovered without a restart. Retrying the query in the app would hide most of that window.
+**Measured with `scripts/prove.sh zone-loss`.** Draining both nodes in zone f during a request loop gave 0 failures in 204 requests. A Cloud SQL HA failover is not seamless. The app returned HTTP 500 for about 8 seconds (14 of 315 requests) while the standby took over, then recovered without a restart. Retrying the query in the app would hide most of that window.
 
 **The network is deny by default in the app's namespace.** The cluster uses GKE Dataplane V2, which enforces NetworkPolicy. The chart denies all ingress and egress in the `currencies` namespace, then allows these flows for the app and migration pods only:
 

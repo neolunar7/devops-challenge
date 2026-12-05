@@ -6,6 +6,10 @@ output "region" {
   value = var.region
 }
 
+output "cluster_location" {
+  value = google_container_cluster.currencies.location
+}
+
 output "cluster_name" {
   value = google_container_cluster.currencies.name
 }

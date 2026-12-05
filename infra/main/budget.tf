@@ -7,6 +7,9 @@ resource "google_billing_budget" "currencies" {
 
   budget_filter {
     projects = ["projects/${data.google_project.this.number}"]
+    # Count spend before credits. With credits included, free-trial credit
+    # nets usage to ~0 and the alert never fires.
+    credit_types_treatment = "EXCLUDE_ALL_CREDITS"
   }
 
   amount {

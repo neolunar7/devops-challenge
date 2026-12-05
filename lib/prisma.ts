@@ -1,10 +1,12 @@
 import { Pool } from 'pg'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from '@/prisma/generated/client'
+import { databaseUrl } from './db-url'
 
-const connectionString = `${process.env.POSTGRES_PRISMA_URL}`
-
-const pool = new Pool({ connectionString })
+const pool = new Pool({
+  connectionString: databaseUrl(),
+  max: Number(process.env.DB_POOL_MAX ?? 10),
+})
 const adapter = new PrismaPg(pool)
 
 declare global {

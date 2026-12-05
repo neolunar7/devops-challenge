@@ -1,6 +1,10 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
-FROM node:22.23-alpine AS base
+# The one place the Node base is named. Both images build from this digest, so a
+# moved upstream tag cannot change them; Dependabot proposes digest bumps.
+FROM node:22.23-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS node-alpine
+
+FROM node-alpine AS base
 ENV PNPM_HOME=/pnpm \
     NEXT_TELEMETRY_DISABLED=1 \
     CHECKPOINT_DISABLE=1
@@ -28,12 +32,12 @@ COPY . .
 COPY --from=deps /app/prisma/generated ./prisma/generated
 RUN pnpm build
 
-# Runtime base for the two shipped images: current Alpine packages, and no
-# npm, corepack or yarn. Neither image runs a package manager, and their
-# bundled dependencies (tar, cross-spawn, ...) carry most of the CVEs.
-FROM node:22.23-alpine AS runtime
-RUN apk upgrade --no-cache \
- && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-* \
+# Runtime base for the two shipped images: no npm, corepack or yarn. Neither
+# image runs a package manager, and their bundled dependencies (tar,
+# cross-spawn, ...) carry most of the CVEs. No `apk upgrade`: Alpine fixes come
+# with a new node digest, so a rebuild of a commit stays the same image.
+FROM node-alpine AS runtime
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-* \
  && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 WORKDIR /app
 

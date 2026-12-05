@@ -45,10 +45,18 @@ build: tools
 	@dirty=$$(git status --porcelain --untracked-files=no -- . ':!infra'); \
 	if [ "$(TAG)" = "$$(git rev-parse --short HEAD)" ] && [ -n "$$dirty" ]; then \
 	  printf 'build: uncommitted changes; commit them or set TAG\n%s\n' "$$dirty" >&2; exit 1; fi
+	@# Records each pushed image as tag@digest in .build/<name>.ref. deploy.yml
+	@# scans that digest, and `make deploy` deploys it, so a moved tag or a
+	@# rebuild cannot swap the image between the scan and the rollout.
 	$(tf_outputs); repo=$$(out artifact_repo); \
 	gcloud auth configure-docker us-central1-docker.pkg.dev --quiet; \
-	docker buildx build --platform linux/amd64 --target runner -t "$$repo/app:$(TAG)" --push .; \
-	docker buildx build --platform linux/amd64 --target migrator -t "$$repo/migrate:$(TAG)" --push .
+	mkdir -p .build; \
+	for img in app:runner migrate:migrator; do name=$${img%%:*}; \
+	  docker buildx build --platform linux/amd64 --target "$${img#*:}" -t "$$repo/$$name:$(TAG)" \
+	    --metadata-file ".build/$$name.json" --push .; \
+	  digest=$$(jq -er '."containerimage.digest"' ".build/$$name.json"); \
+	  echo "$$repo/$$name:$(TAG)@$$digest" | tee ".build/$$name.ref"; \
+	done
 
 deploy: tools
 	$(tf_outputs); repo=$$(out artifact_repo); \
@@ -57,11 +65,18 @@ deploy: tools
 	for i in $$(seq 1 60); do kubectl get crd "$$crd" >/dev/null 2>&1 && break; \
 	  echo "waiting for the Secret Manager add-on CRD on a new cluster ($$i/60)"; sleep 10; done; \
 	kubectl wait --for=condition=Established "crd/$$crd" --timeout=60s; \
+	ref() { f=".build/$$1.ref"; \
+	  if [ -f "$$f" ] && grep -q ":$(TAG)@sha256:" "$$f"; then cat "$$f"; return; fi; \
+	  d=$$(gcloud artifacts docker images describe "$$repo/$$1:$(TAG)" --format='value(image_summary.digest)'); \
+	  [ -n "$$d" ] || { echo "deploy: no image $$repo/$$1:$(TAG)" >&2; return 1; }; \
+	  echo "$$repo/$$1:$(TAG)@$$d"; }; \
+	app_ref=$$(ref app); migrate_ref=$$(ref migrate); \
+	echo "deploying $$app_ref and $$migrate_ref"; \
 	helm upgrade --install $(RELEASE) $(CHART) \
 	  --namespace $(NAMESPACE) --create-namespace \
 	  --wait --timeout 10m --rollback-on-failure \
-	  --set-string image.app="$$repo/app:$(TAG)" \
-	  --set-string image.migrate="$$repo/migrate:$(TAG)" \
+	  --set-string image.app="$$app_ref" \
+	  --set-string image.migrate="$$migrate_ref" \
 	  --set-string appVersion="$(TAG)" \
 	  --set-string gsaEmail="$$(out app_gsa_email)" \
 	  --set-string cloudsqlConnectionName="$$(out cloudsql_connection_name)" \

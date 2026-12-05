@@ -20,6 +20,12 @@ resource "google_container_cluster" "currencies" {
     enable_private_endpoint = true
   }
 
+  # Required once the private endpoint is on. No CIDRs listed, so nothing
+  # reaches the IP endpoint from outside; kubectl uses the DNS endpoint.
+  master_authorized_networks_config {
+    gcp_public_cidrs_access_enabled = false
+  }
+
   control_plane_endpoints_config {
     dns_endpoint_config {
       allow_external_traffic = true

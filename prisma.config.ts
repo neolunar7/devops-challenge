@@ -1,11 +1,12 @@
 import "dotenv/config";
 import path from "node:path";
-import { defineConfig, env } from "prisma/config";
+import { defineConfig } from "prisma/config";
+import { databaseUrl } from "./lib/db-url";
 
 export default defineConfig({
   schema: path.join("prisma", "schema.prisma"),
   datasource: {
-    url: env("POSTGRES_PRISMA_URL"),
+    url: databaseUrl(),
   },
   migrations: {
     path: path.join("prisma", "migrations"),

@@ -1,0 +1,95 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: currencies
+  labels:
+    {{- include "currencies.labels" . | nindent 4 }}
+  annotations:
+    networking.gke.io/certmap: {{ required "certmapName is required" .Values.certmapName }}
+spec:
+  gatewayClassName: gke-l7-global-external-managed
+  addresses:
+    - type: NamedAddress
+      value: {{ required "staticIpName is required" .Values.staticIpName }}
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+    # TLS comes from the certificate map annotation, so no tls block here.
+    - name: https
+      protocol: HTTPS
+      port: 443
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: currencies-http-redirect
+  labels:
+    {{- include "currencies.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - kind: Gateway
+      name: currencies
+      sectionName: http
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: currencies
+  labels:
+    {{- include "currencies.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - kind: Gateway
+      name: currencies
+      sectionName: https
+  hostnames:
+    - {{ required "hostname is required" .Values.hostname | quote }}
+  rules:
+    - backendRefs:
+        - name: currencies
+          port: 80
+---
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: currencies
+  labels:
+    {{- include "currencies.labels" . | nindent 4 }}
+spec:
+  default:
+    checkIntervalSec: 5
+    timeoutSec: 3
+    healthyThreshold: 2
+    unhealthyThreshold: 2
+    config:
+      type: HTTP
+      httpHealthCheck:
+        portSpecification: USE_SERVING_PORT
+        requestPath: /api/health
+  targetRef:
+    group: ""
+    kind: Service
+    name: currencies
+---
+# Lets requests already in flight on a removed endpoint finish.
+apiVersion: networking.gke.io/v1
+kind: GCPBackendPolicy
+metadata:
+  name: currencies
+  labels:
+    {{- include "currencies.labels" . | nindent 4 }}
+spec:
+  default:
+    connectionDraining:
+      drainingTimeoutSec: {{ .Values.connectionDrainingSeconds }}
+  targetRef:
+    group: ""
+    kind: Service
+    name: currencies

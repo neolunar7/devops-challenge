@@ -1,0 +1,4 @@
+// Liveness, readiness and load balancer health check. Must not touch the DB.
+export function GET() {
+  return Response.json({ status: 'ok' })
+}

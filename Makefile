@@ -53,7 +53,7 @@ deploy: tools
 	kubectl wait --for=condition=Established "crd/$$crd" --timeout=60s; \
 	helm upgrade --install $(RELEASE) $(CHART) \
 	  --namespace $(NAMESPACE) --create-namespace \
-	  --wait --timeout 10m \
+	  --wait --timeout 10m --rollback-on-failure \
 	  --set-string image.app="$$repo/app:$(TAG)" \
 	  --set-string image.migrate="$$repo/migrate:$(TAG)" \
 	  --set-string gsaEmail="$$(out app_gsa_email)" \

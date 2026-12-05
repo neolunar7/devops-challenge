@@ -111,17 +111,21 @@ The pods reach Google APIs through Private Google Access. There is no Cloud NAT,
 
 **Pod deletion drops no requests.** When a pod is deleted, Kubernetes removes it from the Service endpoints. The NEG controller then detaches it from the load balancer, which takes some seconds to reach every Google Front End. During that time the load balancer can still send the pod new requests. The `preStop` hook sleeps for 40 seconds, so the app keeps serving until the load balancer stops sending. After the sleep, Next.js gets `SIGTERM` and finishes its open requests. The `GCPBackendPolicy` gives requests already in flight 30 seconds of connection draining. `terminationGracePeriodSeconds` is 75, which covers 40 seconds of sleep plus 30 seconds of draining, with 5 seconds to spare. `scripts/prove.sh pod-kill` deletes a pod during a 90-second request loop at 5 requests a second. The last run had 0 failures in 162 requests.
 
-**Rollouts and zone loss keep capacity.** The Deployment runs at least 2 pods, spread across zones with `maxSkew: 1`. Rollouts use `maxUnavailable: 0`. GKE adds a NEG readiness gate, so a new pod counts as ready only after the load balancer health check passes. The PodDisruptionBudget keeps 1 pod during node upgrades. The HPA scales from 2 to 4 pods at 70% CPU of the app container. Each pod uses at most 5 database connections, so 4 pods use 20 of the 25 that `db-f1-micro` allows.
+**Rollouts and zone loss keep capacity.** The Deployment runs at least 2 pods, spread across zones with `maxSkew: 1` and `whenUnsatisfiable: ScheduleAnyway`. The scheduler puts the pods in different zones while both zones have nodes. When a zone is lost, the surviving zone takes the replacement pod and any HPA scale-out. A hard `DoNotSchedule` rule kept the replacement Pending for the whole outage, so one pod carried all traffic. Pods do not move back on their own when the zone returns; the next rollout spreads them again. Rollouts use `maxUnavailable: 0`. GKE adds a NEG readiness gate, so a new pod counts as ready only after the load balancer health check passes. The PodDisruptionBudget keeps 1 pod during node upgrades. The HPA scales from 2 to 4 pods at 70% CPU of the app container. `db-f1-micro` allows 25 connections. Postgres reserves 3 for superusers and Cloud SQL's own agent holds about 2, which leaves 20 for the app. Each pod uses at most 3, so the peak of 5 pods (4 plus a rollout's surge pod) and the migration Job stays at about 17.
+
+**DNS survives a zone loss.** The cluster runs NodeLocal DNSCache, a DNS cache on every node. Both `kube-dns` replicas can run in one zone, and the zonal control plane cannot move them if that zone is lost. With the node cache, names outside the cluster, such as `sqladmin.googleapis.com` that the Cloud SQL proxy needs, resolve through the node's metadata server without `kube-dns`.
 
 **Measured with `scripts/prove.sh zone-loss`.** Draining both nodes in zone f during a request loop gave 0 failures in 219 requests. A Cloud SQL HA failover is not seamless. The app returned HTTP 500 for about 6 seconds (7 of 282 requests) while the standby took over, then recovered without a restart. Retrying the query in the app would hide most of that window.
 
-**The network is deny by default.** The cluster uses GKE Dataplane V2, which enforces NetworkPolicy. The chart denies all ingress and egress in the namespace, then allows these flows:
+**The network is deny by default in the app's namespace.** The cluster uses GKE Dataplane V2, which enforces NetworkPolicy. The chart denies all ingress and egress in the `currencies` namespace, then allows these flows for the app and migration pods only:
 
 - Ingress to the app on port 3000 from the load balancer ranges `35.191.0.0/16` and `130.211.0.0/22`.
 - DNS to `kube-dns` and `node-local-dns` in `kube-system`, and to `169.254.20.10`.
 - The GKE metadata server for Workload Identity.
 - Cloud SQL on port 3307 in the private services access range.
 - Port 443 for Google APIs, which the proxy calls.
+
+**The database accepts only the app's identity.** Inside `currencies`, NetworkPolicy blocks every pod but the app and the migration Job from the database port. Pods in other namespaces have no NetworkPolicy and can reach the port, but Cloud SQL has no public IP and requires the Cloud SQL connector (`connector_enforcement = REQUIRED`). A connection needs a client certificate issued to an identity with `roles/cloudsql.client`, which only the app's service account has. `scripts/prove.sh` checks all three: an app pod connects, an unlabelled pod in the namespace is blocked, and the instance requires the connector.
 
 **Containers run locked down.** Every container runs as UID 1000 with a read-only root filesystem, no privilege escalation, no capabilities, and the `RuntimeDefault` seccomp profile. The app writes only to `emptyDir` volumes at `/tmp` and `/app/.next/cache`.
 
@@ -143,15 +147,24 @@ A pull request's author controls the workflow file it runs, so pull requests get
 - `helm lint --strict` and `helm template` with placeholder values.
 - `terraform fmt -check`, `validate`, and `plan` on `infra/main`. The plan is posted as a PR comment.
 
-`.github/workflows/deploy.yml` runs on every push to `main`. It runs `make build` and `make deploy`, so CI deploys exactly the way a person does. The migration hook runs before the rollout. `helm --rollback-on-failure` restores the previous release if the migration or the rollout fails. If the release deploys but the URL does not show `Bitcoin`, the workflow runs `helm rollback`.
+`.github/workflows/deploy.yml` runs on every push to `main`. It runs `make build` and `make deploy`, so CI deploys exactly the way a person does. The migration hook runs before the rollout. `helm --rollback-on-failure` restores the previous release if the migration or the rollout fails. Then a smoke check needs 6 consecutive rounds, about 30 seconds, in which `/api/health` reports the new commit and the page shows `Bitcoin`. A response from an old pod that is still draining resets the count, so an old pod cannot pass the check for a broken release. If the check fails, the workflow runs `helm rollback`.
 
 `terraform apply` is not in CI. Infrastructure changes are reviewed in the PR's plan comment and applied by hand with `make infra`.
+
+**The repository is public.** Job logs and PR comments are public too, so:
+
+- The plan step prints and posts only the summary: the resource addresses and the `Plan:` line. The full plan, which prints IDs such as the billing account, stays on the runner.
+- A ruleset on `main` requires a pull request and all five `ci` checks. Nobody can push to `main` directly, and nobody can bypass the ruleset. The `production` environment accepts deployments from `main` only.
+- Workflows from outside contributors wait for approval. Fork pull requests get no OIDC token, so they run `terraform fmt` and `validate` but skip the plan.
+- No workflow uses `pull_request_target`. The default `GITHUB_TOKEN` is read-only, and Actions cannot approve pull requests.
+- Secret scanning with push protection and Dependabot alerts are on.
+- `.dockerignore` keeps the deploy identity's credential file (`gha-creds-*.json`) and `infra/` out of the build context.
 
 Every action is pinned to a commit SHA, not a tag, because a moved tag would run new code with the deploy account.
 
 ### What a real production setup would add
 
-- A required-reviewer rule on the `production` environment, so a person approves each deploy.
+- A required reviewer on pull requests and on the `production` environment. With one maintainer, a required review would block every merge.
 - A real domain in Cloud DNS instead of `sslip.io`.
 - A Cloud Armor policy on the load balancer.
 - Binary Authorization, so the cluster runs only signed images.
@@ -174,7 +187,7 @@ The estimated total is about $122 a month in `us-central1`.
 | Artifact Registry storage | about $0.10 |
 | Everything else | within free tiers |
 
-Terraform creates a monthly budget of about $125 on the project. The amount is 180,000 KRW, because a budget must use the billing account's currency. It alerts the billing account's IAM recipients at 50%, 90%, and 100%.
+Terraform creates a monthly budget of about $125 on the project. It counts usage before credits (`EXCLUDE_ALL_CREDITS`), so it alerts on real usage while free-trial credit pays the bill. The amount is 180,000 KRW, because a budget must use the billing account's currency. It alerts the billing account's IAM recipients at 50%, 90%, and 100%.
 
 To stop all charges, run `make destroy`.
 

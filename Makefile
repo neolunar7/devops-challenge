@@ -56,6 +56,7 @@ deploy: tools
 	  --wait --timeout 10m --rollback-on-failure \
 	  --set-string image.app="$$repo/app:$(TAG)" \
 	  --set-string image.migrate="$$repo/migrate:$(TAG)" \
+	  --set-string appVersion="$(TAG)" \
 	  --set-string gsaEmail="$$(out app_gsa_email)" \
 	  --set-string cloudsqlConnectionName="$$(out cloudsql_connection_name)" \
 	  --set-string dbUrlSecret="$$(out db_url_secret)" \

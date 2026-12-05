@@ -1,0 +1,86 @@
+# Autopilot runs GKE Dataplane V2, which enforces NetworkPolicy. Everything in
+# the namespace is denied, then each needed flow is opened. Kubelet probes come
+# from the node and are not blocked.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  labels:
+    {{- include "currencies.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app-ingress-from-lb
+  labels:
+    {{- include "currencies.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "currencies.appSelector" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range .Values.lbSourceRanges }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 3000
+---
+# Applies to the app and the migration Job: both run the Cloud SQL Auth Proxy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress
+  labels:
+    {{- include "currencies.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Egress]
+  egress:
+    # DNS. Autopilot always runs NodeLocal DNSCache (169.254.20.10, served by
+    # node-local-dns pods in kube-system) in front of kube-dns or Cloud DNS.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchExpressions:
+              - {key: k8s-app, operator: In, values: [kube-dns, node-local-dns]}
+        - ipBlock:
+            cidr: 169.254.20.10/32
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # GKE metadata server (Workload Identity tokens). Dataplane V2 serves it on
+    # 169.254.169.254:80/8080, other setups on 169.254.169.252:988/987.
+    - to:
+        - ipBlock:
+            cidr: 169.254.169.254/32
+      ports:
+        - {protocol: TCP, port: 80}
+        - {protocol: TCP, port: 8080}
+    - to:
+        - ipBlock:
+            cidr: 169.254.169.252/32
+      ports:
+        - {protocol: TCP, port: 988}
+        - {protocol: TCP, port: 987}
+    # Cloud SQL private IP. The proxy always connects to the server on 3307.
+    - to:
+        - ipBlock:
+            cidr: {{ required "psaCidr is required" .Values.psaCidr }}
+      ports:
+        - {protocol: TCP, port: 3307}
+    # Google APIs (sqladmin for the proxy's certificate and instance lookup).
+    # Nodes are private and there is no Cloud NAT, so 443 reaches only Google
+    # APIs through Private Google Access.
+    - ports:
+        - {protocol: TCP, port: 443}

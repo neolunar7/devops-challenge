@@ -1,0 +1,87 @@
+{{- /* Keep the HPA's current scale on upgrade instead of resetting to minReplicas. */}}
+{{- $live := lookup "apps/v1" "Deployment" .Release.Namespace "currencies" }}
+{{- $replicas := .Values.autoscaling.minReplicas }}
+{{- if $live }}{{ $replicas = max $replicas $live.spec.replicas }}{{ end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: currencies
+  labels:
+    {{- include "currencies.labels" . | nindent 4 }}
+    app.kubernetes.io/component: app
+spec:
+  replicas: {{ $replicas }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "currencies.appSelector" . | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        {{- include "currencies.labels" . | nindent 8 }}
+        app.kubernetes.io/component: app
+    spec:
+      serviceAccountName: {{ .Values.serviceAccountName }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- include "currencies.podSecurityContext" . | nindent 8 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              {{- include "currencies.appSelector" . | nindent 14 }}
+          matchLabelKeys: [pod-template-hash]
+      initContainers:
+        {{- include "currencies.cloudSqlProxy" . | nindent 8 }}
+      containers:
+        - name: app
+          image: {{ required "image.app is required" .Values.image.app }}
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            {{- include "currencies.dbEnv" . | nindent 12 }}
+            - name: DB_POOL_MAX
+              value: {{ .Values.dbPoolMax | quote }}
+          startupProbe:
+            httpGet: {path: /api/health, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /api/health, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /api/health, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ .Values.preStopSleepSeconds }}
+          resources:
+            {{- toYaml .Values.resources.app | nindent 12 }}
+          securityContext:
+            {{- include "currencies.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            {{- include "currencies.dbVolumeMount" . | nindent 12 }}
+            - name: tmp
+              mountPath: /tmp
+            - name: next-cache
+              mountPath: /app/.next/cache
+      volumes:
+        {{- include "currencies.dbVolume" . | nindent 8 }}
+        - name: tmp
+          emptyDir: {}
+        - name: next-cache
+          emptyDir: {}

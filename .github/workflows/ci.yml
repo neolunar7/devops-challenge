@@ -88,6 +88,10 @@ jobs:
   terraform:
     name: terraform fmt + validate + plan
     runs-on: ubuntu-24.04
+    env:
+      # Fork PRs get no OIDC token and a read-only GITHUB_TOKEN, so they run
+      # fmt and validate only. A maintainer reviews their infra diff by hand.
+      SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
     permissions:
       contents: read
       id-token: write # WIF token for ci-plan
@@ -102,41 +106,43 @@ jobs:
       - run: |
           terraform -chdir=infra/bootstrap init -backend=false -input=false
           terraform -chdir=infra/bootstrap validate
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      - if: env.SAME_REPO == 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
           service_account: ${{ env.PLAN_SA }}
-      - run: terraform -chdir=infra/main init -input=false
-      - run: terraform -chdir=infra/main validate
+      - if: env.SAME_REPO == 'true'
+        run: terraform -chdir=infra/main init -input=false
+      - if: env.SAME_REPO == 'true'
+        run: terraform -chdir=infra/main validate
       # -lock=false: ci-plan can read the state but not write the lock file.
+      # The repo is public, so job logs and comments are public: the full plan
+      # (which prints IDs such as the billing account in "Refreshing state"
+      # lines) stays on the runner. Only the summary is printed and posted.
       - id: plan
+        if: env.SAME_REPO == 'true'
         run: |
           set +e
           terraform -chdir=infra/main plan -lock=false -input=false -no-color -detailed-exitcode > plan.txt 2>&1
           code=$?
-          cat plan.txt
+          grep -E '^  # |^Plan:|^Changes to Outputs|^No changes\.|^Error:' plan.txt > summary.txt || true
+          cat summary.txt
           echo "exitcode=$code" >> "$GITHUB_OUTPUT"
           # 0 = no changes, 2 = changes; both are a successful plan.
           [ "$code" = 0 ] || [ "$code" = 2 ]
-      - if: always() && steps.plan.outputs.exitcode != ''
+      - if: always() && env.SAME_REPO == 'true' && steps.plan.outputs.exitcode != ''
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           CODE: ${{ steps.plan.outputs.exitcode }}
         run: |
           case "$CODE" in 0) status="no changes";; 2) status="changes";; *) status="FAILED";; esac
-          summary=$(grep -E '^(Plan:|No changes\.|Error:)' plan.txt | head -5)
           {
             echo "### terraform plan \`infra/main\`: $status"
             echo
-            echo "${summary:-see the job log}"
-            echo
-            echo "<details><summary>full plan</summary>"
-            echo
             echo '```'
-            tail -c 60000 plan.txt
+            head -c 30000 summary.txt
             echo '```'
-            echo "</details>"
             echo
             echo "_${GITHUB_SHA::7} · apply stays manual (\`make infra\`)_"
           } > comment.md

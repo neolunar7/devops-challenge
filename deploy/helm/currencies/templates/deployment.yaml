@@ -1,7 +1,3 @@
-{{- /* Keep the HPA's current scale on upgrade instead of resetting to minReplicas. */}}
-{{- $live := lookup "apps/v1" "Deployment" .Release.Namespace "currencies" }}
-{{- $replicas := .Values.autoscaling.minReplicas }}
-{{- if $live }}{{ $replicas = max $replicas $live.spec.replicas }}{{ end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -10,7 +6,7 @@ metadata:
     {{- include "currencies.labels" . | nindent 4 }}
     app.kubernetes.io/component: app
 spec:
-  replicas: {{ $replicas }}
+  # No replicas field: the HPA owns the scale, and Argo CD must not reset it.
   revisionHistoryLimit: 5
   selector:
     matchLabels:

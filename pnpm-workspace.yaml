@@ -6,3 +6,12 @@ onlyBuiltDependencies:
   - '@prisma/engines'
   - '@tailwindcss/oxide'
   - prisma
+
+# Minimum versions for transitive dependencies with HIGH/CRITICAL CVEs that
+# the direct dependencies' ranges allow but the lockfile had not picked up.
+# CI's image scan fails if they regress. Drop an entry once its parent requires it.
+overrides:
+  cross-spawn@7: ^7.1.0
+  effect@3: ^3.22.1
+  lodash@4: ^4.18.0
+  source-map-js@1: ^1.2.2

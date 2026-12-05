@@ -7,14 +7,20 @@ ENV PNPM_HOME=/pnpm \
 RUN corepack enable && corepack prepare pnpm@10.34.9 --activate
 WORKDIR /app
 
-FROM base AS deps
+FROM base AS manifests
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml prisma.config.ts ./
+COPY lib/db-url.ts lib/db-url.ts
 COPY prisma/schema.prisma prisma/schema.prisma
-# postinstall runs `prisma generate`, which loads prisma.config.ts and fails if
-# POSTGRES_PRISMA_URL is unset. It never connects, so a placeholder is enough.
+
+FROM manifests AS deps
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
-    POSTGRES_PRISMA_URL=postgresql://build:build@localhost:5432/build \
     pnpm install --frozen-lockfile --store-dir /pnpm/store
+
+# The migrator only needs the prisma CLI, so it gets the production
+# dependencies without the optional platform binaries (next's SWC, sharp).
+FROM manifests AS migrator-deps
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm install --frozen-lockfile --prod --no-optional --store-dir /pnpm/store
 
 FROM base AS builder
 COPY --from=deps /app/node_modules ./node_modules
@@ -23,8 +29,9 @@ COPY --from=deps /app/prisma/generated ./prisma/generated
 RUN pnpm build
 
 FROM base AS migrator
-COPY --from=deps /app/node_modules ./node_modules
+COPY --from=migrator-deps /app/node_modules ./node_modules
 COPY package.json prisma.config.ts ./
+COPY lib/db-url.ts lib/db-url.ts
 COPY prisma/schema.prisma prisma/schema.prisma
 COPY prisma/migrations prisma/migrations
 USER node
@@ -39,6 +46,8 @@ WORKDIR /app
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
+# Mount point for a writable volume when the root filesystem is read-only.
+RUN mkdir -p .next/cache && chown node:node .next/cache
 USER node
 EXPOSE 3000
 CMD ["node", "server.js"]

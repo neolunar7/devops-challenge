@@ -46,3 +46,114 @@ This is a take-home exercise — complete it on your own time and submit when yo
 If you use AI tools to assist with this challenge, please bring the prompts you used to the interview. The interviewers would like to understand how you arrived at your solution.
 
 Good luck! :four_leaf_clover:
+
+## Deploying to GKE
+
+The app runs on a GKE Standard cluster in `us-central1` (zonal control plane in `us-central1-c`, two `e2-custom-2-4096` nodes in zones c and f) behind a global external Application Load Balancer. Terraform in `infra/` creates the cloud resources, with the cluster built by the official [`terraform-google-modules/kubernetes-engine`](https://registry.terraform.io/modules/terraform-google-modules/kubernetes-engine/google/latest/submodules/private-cluster) `private-cluster` module. The Helm chart in `deploy/helm/currencies` deploys the app. The `Makefile` runs both.
+
+### Prerequisites
+
+- A Google Cloud project `moonpay-challenge-pc` with billing enabled, and Owner on it.
+- `gcloud`, logged in with `gcloud auth login` and `gcloud auth application-default login`.
+- `gke-gcloud-auth-plugin` (`gcloud components install gke-gcloud-auth-plugin`).
+- `terraform` 1.15, `docker` with `buildx`, `helm` (tested with 4.3), `kubectl`, and `jq`.
+
+Every target checks that these tools are installed before it runs.
+
+### Commands
+
+Run `make up` to create everything, then `make verify` to check the public URL.
+
+| Target | What it does |
+| --- | --- |
+| `make infra` | Runs `terraform init` and `terraform apply` in `infra/bootstrap` (the state bucket), then in `infra/main`. Terraform asks for approval before each apply. |
+| `make build` | Builds the `runner` and `migrator` Dockerfile targets for `linux/amd64` and pushes them as `app:<git short sha>` and `migrate:<git short sha>` to the Artifact Registry repo from the `artifact_repo` output. |
+| `make deploy` | Gets cluster credentials through the DNS-based control plane endpoint, then runs `helm upgrade --install --wait --timeout 10m` with values read from `terraform -chdir=infra/main output -json`. |
+| `make verify` | Fetches `https://<hostname>` until the page shows `Bitcoin`, for up to 30 minutes. The first deploy waits for the load balancer and the Google-managed certificate. |
+| `make destroy` | Uninstalls the release, deletes the `currencies` namespace, and runs `terraform destroy` on `infra/main`. The state bucket from `infra/bootstrap` stays. |
+| `make up` | Runs `infra`, `build`, and `deploy` in order. |
+
+`make build` and `make deploy` tag images with the current commit, so commit before you build. Set `TAG=<tag>` to deploy another build.
+
+### Architecture
+
+```
+            https://<static ip>.sslip.io
+                       |
+   Global external Application Load Balancer
+   (Gateway API, Certificate Manager cert map, HTTP redirects to HTTPS)
+                       |  container-native NEGs, health check on /api/health
+                       v
+   GKE Standard, 2 x e2-custom-2-4096 in c and f, private nodes, ns "currencies"
+   +----------------------------------------------------------+
+   | Deployment, 2 to 4 pods spread over zones                |
+   |   app (Next.js, :3000)                                   |
+   |   cloud-sql-proxy native sidecar (127.0.0.1:5432)        |
+   |   /var/run/secrets/db/url  <- Secret Manager CSI add-on  |
+   | Job "currencies-migrate" (Helm hook, prisma migrate)     |
+   +----------------------------------------------------------+
+                       |  private IP, TLS on port 3307
+                       v
+   Cloud SQL for PostgreSQL 17, REGIONAL (HA), private IP only
+```
+
+The pods reach Google APIs through Private Google Access. There is no Cloud NAT, so the pods have no other route to the internet.
+
+### Design choices
+
+**The migration is a Helm hook Job.** The Job runs `prisma migrate deploy` once per release as a `pre-install,pre-upgrade` hook. Helm waits for it to finish before it changes the Deployment. A failed migration fails the release, and the old pods keep serving. An init container would run the migration in every pod, on every restart and scale-up, and several pods would race for the migration lock. Because old pods serve while the Job runs, each migration must stay compatible with the previous app version.
+
+**The ServiceAccount and SecretProviderClass are hooks too.** Helm runs hooks before it creates normal resources. On the first install a normal ServiceAccount would not exist yet, and the Job pod could not start. Both objects are hooks with weight `-10`, so they exist before the Job at weight `0`. Their delete policy is `before-hook-creation`, so Helm recreates them on every upgrade and they always match the current values. Running pods keep working through the recreate because Workload Identity binds the account by name, and the CSI driver reads the SecretProviderClass only when it mounts the volume. Helm does not delete hook objects on `helm uninstall`, so `make destroy` deletes the namespace. A `pre-install`-only hook would avoid the recreate, but it would never pick up a changed `gsaEmail` or `dbUrlSecret`.
+
+**The Cloud SQL Auth Proxy is a native sidecar.** It is an init container with `restartPolicy: Always`. Its startup probe must pass before the app or the migration starts. Kubernetes stops it only after the main container exits. The app keeps its database connection while it drains, and the Job completes when the migration exits. The proxy connects over private IP with IAM-authorized TLS, and Cloud SQL rejects direct connections (`connector_enforcement = REQUIRED`). The proxy has startup and liveness probes but no readiness probe, so a database outage does not take every pod out of the load balancer.
+
+**The database URL comes from Secret Manager.** The GKE Secret Manager add-on mounts the secret as `/var/run/secrets/db/url`. The app and the migrator read it through `POSTGRES_PRISMA_URL_FILE`. No Kubernetes Secret holds the password. Pods get Google credentials through Workload Identity, so no pod mounts a Kubernetes API token.
+
+**Pod deletion drops no requests.** When a pod is deleted, Kubernetes removes it from the Service endpoints. The NEG controller then detaches it from the load balancer, which takes some seconds to reach every Google Front End. During that time the load balancer can still send the pod new requests. The `preStop` hook sleeps for 40 seconds, so the app keeps serving until the load balancer stops sending. After the sleep, Next.js gets `SIGTERM` and finishes its open requests. The `GCPBackendPolicy` gives requests already in flight 30 seconds of connection draining. `terminationGracePeriodSeconds` is 75, which covers 40 seconds of sleep plus 30 seconds of draining, with 5 seconds to spare. `scripts/prove.sh pod-kill` deletes a pod during a 90-second request loop at 5 requests a second. The last run had 0 failures in 162 requests.
+
+**Rollouts and zone loss keep capacity.** The Deployment runs at least 2 pods, spread across zones with `maxSkew: 1`. Rollouts use `maxUnavailable: 0`. GKE adds a NEG readiness gate, so a new pod counts as ready only after the load balancer health check passes. The PodDisruptionBudget keeps 1 pod during node upgrades. The HPA scales from 2 to 4 pods at 70% CPU of the app container. Each pod uses at most 5 database connections, so 4 pods use 20 of the 25 that `db-f1-micro` allows.
+
+**Measured with `scripts/prove.sh zone-loss`.** Draining both nodes in zone f during a request loop gave 0 failures in 219 requests. A Cloud SQL HA failover is not seamless. The app returned HTTP 500 for about 6 seconds (7 of 282 requests) while the standby took over, then recovered without a restart. Retrying the query in the app would hide most of that window.
+
+**The network is deny by default.** The cluster uses GKE Dataplane V2, which enforces NetworkPolicy. The chart denies all ingress and egress in the namespace, then allows these flows:
+
+- Ingress to the app on port 3000 from the load balancer ranges `35.191.0.0/16` and `130.211.0.0/22`.
+- DNS to `kube-dns` and `node-local-dns` in `kube-system`, and to `169.254.20.10`.
+- The GKE metadata server for Workload Identity.
+- Cloud SQL on port 3307 in the private services access range.
+- Port 443 for Google APIs, which the proxy calls.
+
+**Containers run locked down.** Every container runs as UID 1000 with a read-only root filesystem, no privilege escalation, no capabilities, and the `RuntimeDefault` seccomp profile. The app writes only to `emptyDir` volumes at `/tmp` and `/app/.next/cache`.
+
+### What a real production setup would add
+
+- A CI/CD pipeline that builds, scans, and deploys on merge, using Workload Identity Federation instead of local credentials.
+- A real domain in Cloud DNS instead of `sslip.io`.
+- A Cloud Armor policy on the load balancer.
+- Binary Authorization, so the cluster runs only signed images.
+- A Cloud SQL tier with an SLA. `db-f1-micro` is shared-core and has none.
+- Deletion protection on the cluster and the database. Both are off here so `make destroy` works.
+- IAM database authentication instead of a password, and secret rotation.
+- Uptime checks, alerting, and SLOs on the load balancer and the database.
+- Restore drills for the backups and point-in-time recovery.
+
+## Cost
+
+The estimated total is about $122 a month in `us-central1`.
+
+| Item | Monthly cost |
+| --- | --- |
+| 2 `e2-custom-2-4096` nodes (2 vCPU, 4 GB) with 30 GB `pd-standard` boot disks | about $87 |
+| Cloud SQL HA `db-f1-micro`, 10 GiB SSD, and backups | about $18.80 |
+| Global load balancer forwarding rule | $18.25 |
+| GKE cluster management fee | $0 (the free tier credit covers one zonal cluster) |
+| Artifact Registry storage | about $0.10 |
+| Everything else | within free tiers |
+
+Terraform creates a monthly budget of about $125 on the project. The amount is 180,000 KRW, because a budget must use the billing account's currency. It alerts the billing account's IAM recipients at 50%, 90%, and 100%.
+
+To stop all charges, run `make destroy`.
+
+**Why Standard and not Autopilot.** The first version ran on Autopilot, where the two app pods cost about $12 a month. It could not spread across zones on this project: a free-trial billing account has a 250 GB regional SSD quota that cannot be raised, Autopilot put the GKE system pods on its own node with a ~200 GB boot disk, and it then refused to create a node in a second zone. Standard lets us choose two small nodes with `pd-standard` boot disks, which use no SSD quota.
+
+**Why 2 vCPU nodes and not `e2-medium`.** An `e2-medium` node has 940m of allocatable CPU, and the GKE system pods request 630m to 940m of it. When zone f was drained, the system pods moved to the zone c node and preempted the app pod there, so the app had no pods for about three minutes. Two-vCPU nodes leave about 1 vCPU free on each node, enough to take the other zone's system pods and still keep the app pod. On a paid account with a raised quota, Autopilot would be the cheaper choice for an app this small.

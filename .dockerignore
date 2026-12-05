@@ -28,3 +28,6 @@ gha-creds-*.json
 
 # Infrastructure code and local Terraform state are not part of the image.
 infra
+
+# make build writes the pushed image digests here
+.build

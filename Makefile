@@ -21,7 +21,7 @@ tf_outputs = tf_json=$$(terraform -chdir=$(TF_MAIN) output -json); \
 
 # Points kubectl and helm at the cluster through its DNS-based endpoint.
 get_credentials = gcloud container clusters get-credentials "$$(out cluster_name)" \
-  --region "$$(out region)" --project "$$(out project_id)" --dns-endpoint
+  --location "$$(out cluster_location)" --project "$$(out project_id)" --dns-endpoint
 
 .PHONY: up tools infra build deploy verify destroy
 

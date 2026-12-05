@@ -49,7 +49,7 @@ Good luck! :four_leaf_clover:
 
 ## Deploying to GKE
 
-The app runs on a GKE Standard cluster in `us-central1` (zonal control plane in `us-central1-c`, two `e2-custom-2-4096` nodes in zones c and f) behind a global external Application Load Balancer. Terraform in `infra/` creates the cloud resources, with the cluster built by the official [`terraform-google-modules/kubernetes-engine`](https://registry.terraform.io/modules/terraform-google-modules/kubernetes-engine/google/latest/submodules/private-cluster) `private-cluster` module. The Helm chart in `deploy/helm/currencies` deploys the app. The `Makefile` runs both.
+The app runs on a GKE Standard cluster in `us-central1` (zonal control plane in `us-central1-c`, two `e2-custom-2-4096` nodes in zones c and f) behind a global external Application Load Balancer. Terraform in `infra/` creates the cloud resources, with the cluster built by the official [`terraform-google-modules/kubernetes-engine`](https://registry.terraform.io/modules/terraform-google-modules/kubernetes-engine/google/latest/submodules/private-cluster) `private-cluster` module. Argo CD in the cluster deploys the Helm chart in `deploy/helm/currencies`. The `Makefile` runs all of it.
 
 ### Prerequisites
 
@@ -57,6 +57,7 @@ The app runs on a GKE Standard cluster in `us-central1` (zonal control plane in 
 - `gcloud`, logged in with `gcloud auth login` and `gcloud auth application-default login`.
 - `gke-gcloud-auth-plugin` (`gcloud components install gke-gcloud-auth-plugin`).
 - `terraform` 1.15, `docker` with `buildx`, `helm` (tested with 4.3), `kubectl`, and `jq`.
+- A clone of this repository on GitHub with push access: Argo CD reads the chart and the release from GitHub.
 
 Every target checks that these tools are installed before it runs.
 
@@ -68,12 +69,14 @@ Run `make up` to create everything, then `make verify` to check the public URL.
 | --- | --- |
 | `make infra` | Runs `terraform init` and `terraform apply` in `infra/bootstrap` (the state bucket), then in `infra/main`. Terraform asks for approval before each apply. |
 | `make build` | Builds the `runner` and `migrator` Dockerfile targets for `linux/amd64` and pushes them as `app:<git short sha>` and `migrate:<git short sha>` to the Artifact Registry repo from the `artifact_repo` output. |
-| `make deploy` | Gets cluster credentials through the DNS-based control plane endpoint, then runs `helm upgrade --install --wait --timeout 10m` with values read from `terraform -chdir=infra/main output -json`. |
+| `make values` | Writes `deploy/helm/currencies/values-production.yaml` from `terraform -chdir=infra/main output -json`. The values are resource names, not secrets, and the file is committed because Argo CD renders the chart from Git. |
+| `make argocd` | Gets cluster credentials through the DNS-based control plane endpoint, installs or upgrades Argo CD (chart `argo/argo-cd` 10.20.3), and applies its projects and the root Application that follows the `deploy/production` branch. |
+| `make deploy` | Runs `values` and `argocd`, then `scripts/release.sh push` and `wait`: commits a release for `HEAD` to `deploy/production` and waits until Argo CD reports it Synced and Healthy with the release's app digest running. Fails if `values-production.yaml` has uncommitted changes. |
 | `make verify` | Fetches `https://<hostname>` until the page shows `Bitcoin`, for up to 30 minutes. The first deploy waits for the load balancer and the Google-managed certificate. |
-| `make destroy` | Uninstalls the release, deletes the `currencies` namespace, and runs `terraform destroy` on `infra/main`. The state bucket from `infra/bootstrap` stays. |
+| `make destroy` | Deletes the Argo CD Applications, then the `currencies` namespace, uninstalls Argo CD, and runs `terraform destroy` on `infra/main`. The state bucket from `infra/bootstrap` stays. |
 | `make up` | Runs `infra`, `build`, and `deploy` in order. |
 
-`make build` and `make deploy` tag images with the current commit, so commit before you build. Set `TAG=<tag>` to deploy another build.
+`make build` tags images with the current commit, so commit before you build. `make deploy` releases `HEAD`, which must be pushed to GitHub. On this repository a ruleset lets only `deploy.yml` push `deploy/production`, so `make deploy` works for a fresh setup, and here releases go through CI (see [CI/CD](#cicd)).
 
 ### Architecture
 
@@ -90,20 +93,21 @@ Run `make up` to create everything, then `make verify` to check the public URL.
    |   app (Next.js, :3000)                                   |
    |   cloud-sql-proxy native sidecar (127.0.0.1:5432)        |
    |   /var/run/secrets/db/url  <- Secret Manager CSI add-on  |
-   | Job "currencies-migrate" (Helm hook, prisma migrate)     |
+   | Job "currencies-migrate" (PreSync hook, prisma migrate)  |
    +----------------------------------------------------------+
+   ns "argocd": Argo CD, syncs the release on deploy/production
                        |  private IP, TLS on port 3307
                        v
    Cloud SQL for PostgreSQL 17, REGIONAL (HA), private IP only
 ```
 
-The pods reach Google APIs through Private Google Access. There is no Cloud NAT, so the pods have no other route to the internet.
+The app pods reach Google APIs through Private Google Access. Cloud NAT gives the cluster outbound internet access, which Argo CD needs to pull its images and read GitHub. The app and migration pods cannot use it: their egress NetworkPolicy allows only DNS, the GKE metadata server, Cloud SQL on 3307, and 443 to `private.googleapis.com` (`199.36.153.8/30`). The pods' `hostAliases` resolve `sqladmin.googleapis.com`, the one Google API the Cloud SQL proxy calls, to that range.
 
 ### Design choices
 
-**The migration is a Helm hook Job.** The Job runs `prisma migrate deploy` once per release as a `pre-install,pre-upgrade` hook. Helm waits for it to finish before it changes the Deployment. A failed migration fails the release, and the old pods keep serving. An init container would run the migration in every pod, on every restart and scale-up, and several pods would race for the migration lock. Because old pods serve while the Job runs, each migration must stay compatible with the previous app version.
+**The migration is a hook Job.** The Job runs `prisma migrate deploy` once per release as a Helm `pre-install,pre-upgrade` hook, which Argo CD runs as a PreSync hook. Argo CD waits for it to finish before it changes the Deployment. A failed migration fails the release, and the old pods keep serving. An init container would run the migration in every pod, on every restart and scale-up, and several pods would race for the migration lock. Because old pods serve while the Job runs, each migration must stay compatible with the previous app version.
 
-**The ServiceAccount and SecretProviderClass are hooks too.** Helm runs hooks before it creates normal resources. On the first install a normal ServiceAccount would not exist yet, and the Job pod could not start. Both objects are hooks with weight `-10`, so they exist before the Job at weight `0`. Their delete policy is `before-hook-creation`, so Helm recreates them on every upgrade and they always match the current values. Running pods keep working through the recreate because Workload Identity binds the account by name, and the CSI driver reads the SecretProviderClass only when it mounts the volume. Helm does not delete hook objects on `helm uninstall`, so `make destroy` deletes the namespace. A `pre-install`-only hook would avoid the recreate, but it would never pick up a changed `gsaEmail` or `dbUrlSecret`.
+**The ServiceAccount and SecretProviderClass are hooks too.** Argo CD runs PreSync hooks before it applies normal resources. On the first install a normal ServiceAccount would not exist yet, and the Job pod could not start. Both objects are hooks with weight `-10`, so they exist before the Job at weight `0` (Argo CD reads Helm hook weights as sync waves). Their delete policy is `before-hook-creation`, so Argo CD recreates them on every sync and they always match the current values. Running pods keep working through the recreate because Workload Identity binds the account by name, and the CSI driver reads the SecretProviderClass only when it mounts the volume. Argo CD does not track hook objects as part of the application, so `make destroy` deletes the namespace. A `pre-install`-only hook would avoid the recreate, but it would never pick up a changed `gsaEmail` or `dbUrlSecret`.
 
 **The Cloud SQL Auth Proxy is a native sidecar.** It is an init container with `restartPolicy: Always`. Its startup probe must pass before the app or the migration starts. Kubernetes stops it only after the main container exits. The app keeps its database connection while it drains, and the Job completes when the migration exits. The proxy connects over private IP with IAM-authorized TLS, and Cloud SQL rejects direct connections (`connector_enforcement = REQUIRED`). The proxy has startup and liveness probes but no readiness probe, so a database outage does not take every pod out of the load balancer.
 
@@ -185,17 +189,40 @@ A pull request's author controls the workflow file it runs, so pull requests get
 - `helm lint --strict` and `helm template` with placeholder values.
 - `terraform fmt -check`, `validate`, and `plan` on `infra/main`. The plan is posted as a PR comment.
 
-`.github/workflows/deploy.yml` runs on every push to `main`. It runs `make build` and `make deploy`, so CI deploys exactly the way a person does.
+`.github/workflows/deploy.yml` runs on every push to `main`. It builds and scans in GitHub Actions, then hands the release to Argo CD through Git. Argo CD is the only thing that changes the cluster. No workflow runs `helm upgrade`, and Helm's own release records were removed when Argo CD took over.
 
-**The deployed image is the scanned image.** `make build` pushes `app` and `migrate` tagged with the short commit SHA and writes each pushed digest to `.build/<name>.ref` as `<repo>/<name>:<sha>@sha256:<digest>`. `deploy.yml` runs Trivy on those two refs, with the same HIGH/CRITICAL fixed-only rule as the PR scan, before anything is deployed. A finding fails the job there, and the release stays as it was. `make deploy` then sets both images in the chart to those same `tag@sha256` refs. Artifact Registry tags can be overwritten, so pinning the digest means a re-pushed tag cannot swap the image between the scan and the rollout. Without a `.build` ref for the tag, `make deploy` looks the tag's digest up in Artifact Registry and fails if it is missing. The Cloud SQL proxy image is pinned by digest in `values.yaml`.
+1. `make build` pushes `app` and `migrate` tagged with the short commit SHA and writes each pushed digest to `.build/<name>.ref` as `<repo>/<name>:<sha>@sha256:<digest>`.
+2. Trivy scans those two refs, with the same HIGH/CRITICAL fixed-only rule as the PR scan. A finding fails the job before anything is released.
+3. `make values` must reproduce the committed `values-production.yaml` from the Terraform outputs, so a release never runs against stale infrastructure names.
+4. `scripts/release.sh push` commits one file, `production/currencies.yaml`, to the `deploy/production` branch: the `currencies` Argo CD Application pinned to this `main` commit for the chart and to the two scanned `tag@sha256` refs.
+5. Argo CD's root Application `releases` follows that branch and applies the new `currencies` Application, which syncs the chart. The ServiceAccount, the SecretProviderClass and the migration Job are Helm `pre-install,pre-upgrade` hooks, which Argo CD runs as PreSync hooks, before any other resource. A failed migration stops the sync before the Deployment changes.
+6. `scripts/release.sh wait` passes when Argo CD reports this commit Synced and Healthy, the sync operation Succeeded, and the Deployment runs the release's app digest. It times out after 10 minutes.
+7. A smoke check needs 6 consecutive rounds, about 30 seconds, in which `/api/health` reports the new commit and the page shows `Bitcoin`. A response from an old pod that is still draining resets the count, so an old pod cannot pass the check for a broken release.
+8. If the wait or the smoke check fails, `scripts/release.sh revert` commits a revert of the release on `deploy/production`, and the job waits for Argo CD to run the previous release again.
 
-The migration hook runs before the rollout. `helm --rollback-on-failure` restores the previous release if the migration or the rollout fails. Then a smoke check needs 6 consecutive rounds, about 30 seconds, in which `/api/health` reports the new commit and the page shows `Bitcoin`. A response from an old pod that is still draining resets the count, so an old pod cannot pass the check for a broken release. If the check fails, the workflow runs `helm rollback`.
+**The deployed image is the scanned image.** The release pins both images by digest, so a re-pushed Artifact Registry tag cannot swap the image between the scan and the rollout. The chart revision is pinned to the same commit, so a chart change on `main` reaches the cluster only in a release whose images passed the scan. The Cloud SQL proxy image is pinned by digest in `values.yaml`.
+
+**Why a deploy branch.** Two ways were compared for getting the digest into Git without Argo CD Image Updater:
+
+| | Deploy branch (chosen) | Bot PR into `main` |
+| --- | --- | --- |
+| Who writes | `deploy.yml`, with a deploy key that only the `production` environment holds | a bot account or GitHub App that opens and auto-merges a PR |
+| Works with this repo's settings | yes | no: Actions may not create pull requests here, auto-merge is off, and a PR opened with `GITHUB_TOKEN` does not trigger the 5 required checks, so it could never merge |
+| Extra parts | one deploy key, two rulesets | a GitHub App or token, auto-merge, a second CI round per release, and a guard so the digest commit on `main` does not start another deploy |
+| `main` history | unchanged | one bot commit per release |
+
+Two rulesets protect `deploy/production`. One lets only the deploy key create or update it; a push from any user, admins included, is refused. The other, which nobody can bypass, forbids force-pushes and deletion, so a revert is always a new commit and the release history stays complete.
+
+**Why not Argo CD Image Updater.** It would let a controller in the cluster pick the image tag and write it back to Git. Here the image must be exactly the digest that CI scanned, and the chart must come from the same commit. A release written by the job that ran the scan keeps those two facts in one commit.
+
+**Argo CD is private and small.** The Argo CD API server is a ClusterIP Service with no Ingress or Gateway. Reach it with `kubectl -n argocd port-forward svc/argocd-server 8080:443`. Dex, notifications and ApplicationSets are off. Its pods request 250m CPU and 544 MiB memory in total (application controller 100m/256Mi, repo server 50m/128Mi, API server 50m/96Mi, Redis 50m/64Mi), which fits the two nodes' spare capacity. The `default` AppProject is emptied. The `releases` project may only create the `currencies` Application, and the `currencies` project may only deploy into the `currencies` namespace.
 
 `terraform apply` is not in CI. Infrastructure changes are reviewed in the PR's plan comment and applied by hand with `make infra`.
 
 **The repository is public.** Job logs and PR comments are public too, so:
 
 - The plan step prints and posts only the summary: the resource addresses and the `Plan:` line. The full plan, which prints IDs such as the billing account, stays on the runner.
+- Two rulesets on `deploy/production` let only `deploy.yml`'s deploy key push releases and forbid force-pushes and deletion (see above).
 - A ruleset on `main` requires a pull request and all five `ci` checks. Nobody can push to `main` directly, and nobody can bypass the ruleset. The `production` environment accepts deployments from `main` only.
 - Workflows from outside contributors wait for approval. Fork pull requests get no OIDC token, so they run `terraform fmt` and `validate` but skip the plan.
 - No workflow uses `pull_request_target`. The default `GITHUB_TOKEN` is read-only, and Actions cannot approve pull requests.
@@ -220,13 +247,14 @@ Every action is pinned to a commit SHA, not a tag, because a moved tag would run
 
 ## Cost
 
-The estimated total is about $122 a month in `us-central1`.
+The estimated total is about $128 a month in `us-central1`.
 
 | Item | Monthly cost |
 | --- | --- |
 | 2 `e2-custom-2-4096` nodes (2 vCPU, 4 GB) with 30 GB `pd-standard` boot disks | about $87 |
 | Cloud SQL HA `db-f1-micro`, 10 GiB SSD, and backups | about $18.80 |
 | Global load balancer forwarding rule | $18.25 |
+| Cloud NAT: gateway at $0.0014 per node-hour, one in-use external IP at $0.005 an hour, and $0.045/GB processed | about $6 (Argo CD's Git polling is a few MB a day) |
 | GKE cluster management fee | $0 (the free tier credit covers one zonal cluster) |
 | Artifact Registry storage | about $0.10 |
 | Everything else | within free tiers |

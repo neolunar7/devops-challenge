@@ -1,6 +1,7 @@
-# Deploys main: builds and pushes images tagged with the commit, upgrades the
-# Helm release through the cluster's DNS endpoint (the migration hook runs
-# first), smoke-checks the public URL, and rolls back if anything fails.
+# Deploys main: builds and pushes images tagged with the commit, scans the
+# pushed digests, upgrades the Helm release to those digests through the
+# cluster's DNS endpoint (the migration hook runs first), smoke-checks the
+# public URL, and rolls back if anything fails.
 # Terraform apply is not here; it stays manual.
 name: deploy
 
@@ -43,7 +44,32 @@ jobs:
       - run: terraform -chdir=infra/main init -input=false
 
       - name: build and push app and migrate images tagged with the short commit SHA
-        run: make build
+        id: build
+        run: |
+          make build
+          echo "app=$(cat .build/app.ref)" >> "$GITHUB_OUTPUT"
+          echo "migrate=$(cat .build/migrate.ref)" >> "$GITHUB_OUTPUT"
+
+      # Scans the pushed digests that `make deploy` rolls out, not a rebuild.
+      # Fails on HIGH or CRITICAL findings that have a fix, before anything is
+      # deployed. Trivy pulls through the gcloud credential helper that
+      # `make build` configured.
+      - name: scan app image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.build.outputs.app }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+      - name: scan migrate image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.build.outputs.migrate }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
 
       # helm --rollback-on-failure restores the previous release if the
       # migration Job or the rollout fails.

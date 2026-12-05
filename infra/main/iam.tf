@@ -18,7 +18,7 @@ resource "google_service_account_iam_member" "app_workload_identity" {
   role               = "roles/iam.workloadIdentityUser"
   member             = "serviceAccount:${var.project_id}.svc.id.goog[${local.k8s_namespace}/${local.k8s_sa}]"
 
-  depends_on = [google_container_cluster.currencies]
+  depends_on = [module.gke]
 }
 
 resource "google_secret_manager_secret" "db_url" {
@@ -49,5 +49,5 @@ resource "google_secret_manager_secret_iam_member" "db_url" {
   role      = "roles/secretmanager.secretAccessor"
   member    = each.value
 
-  depends_on = [google_container_cluster.currencies]
+  depends_on = [module.gke]
 }

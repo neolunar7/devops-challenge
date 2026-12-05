@@ -42,6 +42,10 @@ resources:
     requests: {cpu: 50m, memory: 64Mi, ephemeral-storage: 64Mi}
     limits: {cpu: 200m, memory: 128Mi}
 
+# V8 old-space cap, well under the 256 Mi app memory limit: the process uses
+# ~60 MiB outside the heap, and V8's own default is the whole limit.
+nodeMaxOldSpaceMb: 160
+
 cloudSqlProxy:
   image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.28.2
 

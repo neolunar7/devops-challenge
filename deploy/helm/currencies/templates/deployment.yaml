@@ -63,6 +63,10 @@ spec:
             # which the LB returns as 503 backend_connection_closed_before_data_sent_to_client.
             - name: KEEP_ALIVE_TIMEOUT
               value: "620000"
+            # V8 sizes its heap from the cgroup limit (259 MiB in a 256 MiB pod),
+            # so the kernel OOM-kills the pod before V8 ever collects at its limit.
+            - name: NODE_OPTIONS
+              value: "--max-old-space-size={{ .Values.nodeMaxOldSpaceMb }}"
           startupProbe:
             httpGet: {path: /api/health, port: http}
             periodSeconds: 2

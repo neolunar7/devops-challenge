@@ -82,17 +82,26 @@ check "no Kubernetes Secret holds the DB password" "$([ -z "$k8s_secrets" ] && e
 check "no DB password in git (compose dev default excluded)" "$([ -z "$pw_in_git" ] && echo ok || echo found)"
 check "no sensitive Terraform outputs" "$([ -z "$sensitive_outputs" ] && echo ok || echo "$sensitive_outputs")"
 
-section "other pods cannot reach the database"
+section "only the app can reach the database"
+# Cloud SQL's private IP accepts the Auth Proxy protocol on 3307 (5432 is closed
+# to everyone with connector enforcement, so probing it proves nothing).
 DB_IP=$(gcloud sql instances describe "$INSTANCE" --project "$PROJECT" --format='value(ipAddresses[0].ipAddress)')
-probe() { # $1 namespace
-  kubectl -n "$1" run "db-probe-$RANDOM" --rm -i --restart=Never --quiet --image=postgres:17-alpine \
-    --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":70}}}' \
-    -- sh -c "timeout 15 psql 'host=$DB_IP port=5432 user=app dbname=currencies sslmode=require connect_timeout=10' -c 'select 1' 2>&1; echo rc=\$?" 2>&1 | tail -2
+tcp_probe() { # $1 namespace, $2 labels (may be empty); prints open|closed
+  kubectl -n "$1" run "db-probe-$RANDOM" --rm -i --restart=Never --quiet --image=busybox:1.36 \
+    ${2:+--labels="$2"} --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65534}}}' \
+    -- sh -c "sleep 2; nc -z -w 5 $DB_IP 3307 && echo open || echo closed" 2>/dev/null | grep -Eo 'open|closed' | tail -1
 }
-same_ns=$(probe "$NS"); other_ns=$(probe default)
-echo "from ns $NS: $same_ns"; echo "from ns default: $other_ns"
-check "non-app pod in $NS is blocked (NetworkPolicy)" "$(grep -q 'rc=0' <<<"$same_ns" && echo connected || echo ok)"
-check "pod in another namespace is blocked (Cloud SQL connector enforcement)" "$(grep -q 'rc=0' <<<"$other_ns" && echo connected || echo ok)"
+as_app=$(tcp_probe "$NS" "app.kubernetes.io/instance=currencies,app.kubernetes.io/component=app")
+unlabeled=$(tcp_probe "$NS" "")
+other_ns=$(tcp_probe default "")
+enforcement=$(gcloud sql instances describe "$INSTANCE" --project "$PROJECT" --format='value(settings.connectorEnforcement,settings.ipConfiguration.ipv4Enabled)')
+echo "3307 from an app-labelled pod in $NS: $as_app; unlabelled pod in $NS: $unlabeled; pod in default: $other_ns"
+echo "connector enforcement, public IP: $enforcement"
+check "control: an app pod reaches the DB on 3307" "$([ "$as_app" = open ] && echo ok || echo "${as_app:-no result}")"
+check "NetworkPolicy blocks a non-app pod in $NS" "$([ "$unlabeled" = closed ] && echo ok || echo "${unlabeled:-no result}")"
+# Other namespaces have no NetworkPolicy, so the port is reachable there; the
+# DB only accepts connections that carry the app's IAM identity.
+check "Cloud SQL requires the IAM connector and has no public IP" "$([ "$enforcement" = "$(printf 'REQUIRED\tFalse')" ] && echo ok || echo "$enforcement")"
 
 section "HPA reads real metrics"
 kubectl -n "$NS" get hpa

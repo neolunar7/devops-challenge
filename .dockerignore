@@ -21,3 +21,10 @@ next-env.d.ts
 Dockerfile
 .dockerignore
 docker-compose.yaml
+
+# CI writes the deploy identity's credential file into the checkout
+# (google-github-actions/auth). It must never reach a build stage.
+gha-creds-*.json
+
+# Infrastructure code and local Terraform state are not part of the image.
+infra

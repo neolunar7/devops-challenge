@@ -1,4 +1,4 @@
-# Autopilot runs GKE Dataplane V2, which enforces NetworkPolicy. Everything in
+# GKE Dataplane V2 enforces NetworkPolicy. Everything in
 # the namespace is denied, then each needed flow is opened. Kubelet probes come
 # from the node and are not blocked.
 apiVersion: networking.k8s.io/v1
@@ -43,10 +43,12 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - {key: app.kubernetes.io/component, operator: In, values: [app, migrate]}
   policyTypes: [Egress]
   egress:
-    # DNS. Autopilot always runs NodeLocal DNSCache (169.254.20.10, served by
-    # node-local-dns pods in kube-system) in front of kube-dns or Cloud DNS.
+    # DNS. The cluster runs NodeLocal DNSCache (169.254.20.10, served by
+    # node-local-dns pods in kube-system on every node) in front of kube-dns.
     - to:
         - namespaceSelector:
             matchLabels:

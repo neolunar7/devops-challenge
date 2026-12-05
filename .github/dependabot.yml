@@ -6,6 +6,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # A Node major is a migration (Node 25 dropped corepack, which the build
+    # uses), not a refresh. Bump it by hand; Dependabot keeps the 22 line's
+    # tag and digest current.
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

@@ -39,6 +39,9 @@ infra: tools
 	terraform -chdir=$(TF_MAIN) apply
 
 build: tools
+	@# The tag names a commit, so uncommitted changes would overwrite that commit's image.
+	@if [ "$(TAG)" = "$$(git rev-parse --short HEAD)" ] && [ -n "$$(git status --porcelain --untracked-files=no)" ]; then \
+	  echo "build: uncommitted changes; commit them or set TAG" >&2; exit 1; fi
 	$(tf_outputs); repo=$$(out artifact_repo); \
 	gcloud auth configure-docker us-central1-docker.pkg.dev --quiet; \
 	docker buildx build --platform linux/amd64 --target runner -t "$$repo/app:$(TAG)" --push .; \

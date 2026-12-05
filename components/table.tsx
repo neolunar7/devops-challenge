@@ -10,17 +10,21 @@ type Props = {
       price: boolean;
     };
   }>[];
-  durationMs: number;
+  caption: string;
+  delayed?: boolean;
 };
 
-export default async function Table({ currencies, durationMs }: Props) {
+export default async function Table({ currencies, caption, delayed }: Props) {
   return (
     <div className="bg-white/30 p-12 shadow-xl ring-1 ring-gray-900/5 rounded-lg backdrop-blur-lg max-w-xl mx-auto w-full">
       <div className="flex justify-between items-center mb-4">
         <div className="space-y-1">
           <h2 className="text-xl font-medium">Recent Currencies</h2>
-          <p className="text-sm text-gray-500">
-            Fetched {currencies.length} currencies in {durationMs}ms
+          <p
+            role={delayed ? "status" : undefined}
+            className={delayed ? "text-sm font-medium text-amber-700" : "text-sm text-gray-500"}
+          >
+            {caption}
           </p>
         </div>
       </div>

@@ -125,7 +125,25 @@ At 20 requests a second for 5 minutes through the load balancer, 5,979 of 5,979 
 
 **DNS survives a zone loss.** The cluster runs NodeLocal DNSCache, a DNS cache on every node. Both `kube-dns` replicas can run in one zone, and the zonal control plane cannot move them if that zone is lost. With the node cache, names outside the cluster, such as `sqladmin.googleapis.com` that the Cloud SQL proxy needs, resolve through the node's metadata server without `kube-dns`.
 
-**Measured with `scripts/prove.sh zone-loss`.** Draining both nodes in zone f during a request loop gave 0 failures in 218 requests. A Cloud SQL HA failover is not seamless. The app returned HTTP 500 for 2 to 8 seconds while the standby took over (2 of 335 requests on the latest run, 14 of 315 on the one before), then recovered without a restart. Retrying the query in the app would hide most of that window.
+**Measured with `scripts/prove.sh zone-loss`.** Draining both nodes in zone f during a request loop gave 0 failures in 218 requests. A Cloud SQL HA failover is not seamless for the database. Across seven measured failovers the operation took 26 seconds to 3 minutes 44 seconds, and queries failed for between 0 and about 90 seconds of it. Users no longer see an error page during it. With the latest build, prove.sh's failover check had 0 non-200 responses in 302 requests, and the app logged errors from 16:54:43 to 16:54:55.
+
+**A database failover shows the last good prices.** The page is a list of prices, so slightly old data beats an error. `lib/currencies.ts` handles a failed query in three steps:
+
+1. It retries for up to 2 seconds, with backoff from 100 ms, but only on errors that a failover causes: `Connection terminated unexpectedly`, and Postgres codes `57P01` to `57P03` while the new primary starts. The app logged only these during real failovers. Timeouts are not retried, because they already took 5 seconds.
+2. If the query still fails, the page shows the last prices this pod fetched in the past 15 minutes, with "Prices may be delayed. Last updated HH:MM:SS UTC.". It refreshes itself after 10 seconds. For the next 3 seconds the pod serves those prices without asking the database, and after that one request at a time checks whether the database is back. Without this, every request waited out the 5-second timeout.
+3. A pod with no earlier result shows "Prices are briefly unavailable" and refreshes after 5 seconds.
+
+Every case returns HTTP 200. `/api/health` never touches the database, so a failover cannot fail readiness and take pods out of the load balancer. `DB_RETRY_BUDGET_MS` and `DB_STALE_MAX_AGE_MS` change the retry budget and the oldest result worth showing.
+
+How the options compared, each against a real failover:
+
+| Option | Result |
+|---|---|
+| Retry only, 2 seconds | 28 of 712 requests showed "unavailable". The errors lasted longer than the retry budget. |
+| Last good result only | 0 errors, but every stale page waited for the 5-second timeout, and two took 27 seconds. `statement_timeout` runs on the server, so a query sent to a primary that stopped answering waited for TCP. A client-side `query_timeout` fixes it. |
+| Both, with the 3-second pause and one probe | 0 errors in 302 requests (prove.sh), 0 in 699 (a short failover), and 1 load balancer `failed_to_connect_to_backend` 503 in 712 that came before the database errors. |
+
+A 45-second table lock gave 40 of 40 pages with the last good prices, the slowest in 7.5 seconds.
 
 **The network is deny by default in the app's namespace.** The cluster uses GKE Dataplane V2, which enforces NetworkPolicy. The chart denies all ingress and egress in the `currencies` namespace, then allows these flows for the app and migration pods only:
 

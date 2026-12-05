@@ -113,9 +113,19 @@ The pods reach Google APIs through Private Google Access. There is no Cloud NAT,
 
 **Rollouts and zone loss keep capacity.** The Deployment runs at least 2 pods, spread across zones with `maxSkew: 1` and `whenUnsatisfiable: ScheduleAnyway`. The scheduler puts the pods in different zones while both zones have nodes. When a zone is lost, the surviving zone takes the replacement pod and any HPA scale-out. A hard `DoNotSchedule` rule kept the replacement Pending for the whole outage, so one pod carried all traffic. Pods do not move back on their own when the zone returns; the next rollout spreads them again. Rollouts use `maxUnavailable: 0`. GKE adds a NEG readiness gate, so a new pod counts as ready only after the load balancer health check passes. The PodDisruptionBudget keeps 1 pod during node upgrades. The HPA scales from 2 to 4 pods at 70% CPU of the app container. `db-f1-micro` allows 25 connections. Postgres reserves 3 for superusers and Cloud SQL's own agent holds about 2, which leaves 20 for the app. Each pod uses at most 3, so the peak of 5 pods (4 plus a rollout's surge pod) and the migration Job stays at about 17.
 
+**Limits agree across layers.** Each setting below is sized against a limit that another layer sets:
+
+- Node keeps idle connections open for 620 seconds (`KEEP_ALIVE_TIMEOUT`). The load balancer reuses backend connections for up to 600 seconds and that cannot be changed. With Node's default of 5 seconds, the load balancer sometimes sent a request on a connection the pod was closing, and returned 503 `backend_connection_closed_before_data_sent_to_client`.
+- V8's heap is capped at 160 MiB (`--max-old-space-size`) inside the 256 MiB container. Without the cap, Node sets the heap limit from the container limit (259 MiB). The kernel then kills the pod (`OOMKilled`) before V8 collects garbage at its own limit.
+- A query or a wait for a pool connection fails after 5 seconds, well inside the load balancer's 30-second backend timeout. Without it, a locked table held every request until the load balancer answered 504 at 30 seconds.
+- The app requests 250m CPU with a 1000m limit. At 20 requests a second a pod uses about 250m, in bursts past 500m, so the old 500m limit throttled a fifth of the scheduling periods.
+- Load balancer request logs are on, so every 5xx records why the load balancer returned it.
+
+At 20 requests a second for 5 minutes through the load balancer, 5,979 of 5,979 requests succeeded. CPU throttling fell to 3 to 6% of periods, and memory peaked at 109 MiB of 256 MiB. The HPA scales to its maximum of 4 pods at this rate, at about 50 to 65% of the CPU request.
+
 **DNS survives a zone loss.** The cluster runs NodeLocal DNSCache, a DNS cache on every node. Both `kube-dns` replicas can run in one zone, and the zonal control plane cannot move them if that zone is lost. With the node cache, names outside the cluster, such as `sqladmin.googleapis.com` that the Cloud SQL proxy needs, resolve through the node's metadata server without `kube-dns`.
 
-**Measured with `scripts/prove.sh zone-loss`.** Draining both nodes in zone f during a request loop gave 0 failures in 204 requests. A Cloud SQL HA failover is not seamless. The app returned HTTP 500 for about 8 seconds (14 of 315 requests) while the standby took over, then recovered without a restart. Retrying the query in the app would hide most of that window.
+**Measured with `scripts/prove.sh zone-loss`.** Draining both nodes in zone f during a request loop gave 0 failures in 218 requests. A Cloud SQL HA failover is not seamless. The app returned HTTP 500 for 2 to 8 seconds while the standby took over (2 of 335 requests on the latest run, 14 of 315 on the one before), then recovered without a restart. Retrying the query in the app would hide most of that window.
 
 **The network is deny by default in the app's namespace.** The cluster uses GKE Dataplane V2, which enforces NetworkPolicy. The chart denies all ingress and egress in the `currencies` namespace, then allows these flows for the app and migration pods only:
 

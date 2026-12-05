@@ -49,7 +49,7 @@ Good luck! :four_leaf_clover:
 
 ## Deploying to GKE
 
-The app runs on a regional GKE Autopilot cluster in `us-central1` behind a global external Application Load Balancer. Terraform in `infra/` creates the cloud resources. The Helm chart in `deploy/helm/currencies` deploys the app. The `Makefile` runs both.
+The app runs on a GKE Standard cluster in `us-central1` (zonal control plane in `us-central1-c`, two `e2-custom-2-4096` nodes in zones c and f) behind a global external Application Load Balancer. Terraform in `infra/` creates the cloud resources, with the cluster built by the official [`terraform-google-modules/kubernetes-engine`](https://registry.terraform.io/modules/terraform-google-modules/kubernetes-engine/google/latest/submodules/private-cluster) `private-cluster` module. The Helm chart in `deploy/helm/currencies` deploys the app. The `Makefile` runs both.
 
 ### Prerequisites
 
@@ -84,7 +84,7 @@ Run `make up` to create everything, then `make verify` to check the public URL.
    (Gateway API, Certificate Manager cert map, HTTP redirects to HTTPS)
                        |  container-native NEGs, health check on /api/health
                        v
-   GKE Autopilot, regional, private nodes, namespace "currencies"
+   GKE Standard, 2 x e2-custom-2-4096 in c and f, private nodes, ns "currencies"
    +----------------------------------------------------------+
    | Deployment, 2 to 4 pods spread over zones                |
    |   app (Next.js, :3000)                                   |
@@ -113,7 +113,7 @@ The pods reach Google APIs through Private Google Access. There is no Cloud NAT,
 
 **Rollouts and zone loss keep capacity.** The Deployment runs at least 2 pods, spread across zones with `maxSkew: 1`. Rollouts use `maxUnavailable: 0`. GKE adds a NEG readiness gate, so a new pod counts as ready only after the load balancer health check passes. The PodDisruptionBudget keeps 1 pod during node upgrades. The HPA scales from 2 to 4 pods at 70% CPU of the app container. Each pod uses at most 5 database connections, so 4 pods use 20 of the 25 that `db-f1-micro` allows.
 
-**The network is deny by default.** Autopilot uses GKE Dataplane V2, which enforces NetworkPolicy. The chart denies all ingress and egress in the namespace, then allows these flows:
+**The network is deny by default.** The cluster uses GKE Dataplane V2, which enforces NetworkPolicy. The chart denies all ingress and egress in the namespace, then allows these flows:
 
 - Ingress to the app on port 3000 from the load balancer ranges `35.191.0.0/16` and `130.211.0.0/22`.
 - DNS to `kube-dns` and `node-local-dns` in `kube-system`, and to `169.254.20.10`.
@@ -137,17 +137,21 @@ The pods reach Google APIs through Private Google Access. There is no Cloud NAT,
 
 ## Cost
 
-The estimated total is about $49 a month in `us-central1`.
+The estimated total is about $122 a month in `us-central1`.
 
 | Item | Monthly cost |
 | --- | --- |
-| 2 app pods on Autopilot (billed on resource requests) | about $12 |
+| 2 `e2-custom-2-4096` nodes (2 vCPU, 4 GB) with 30 GB `pd-standard` boot disks | about $87 |
 | Cloud SQL HA `db-f1-micro`, 10 GiB SSD, and backups | about $18.80 |
 | Global load balancer forwarding rule | $18.25 |
-| GKE cluster management fee | $0 (the free tier credit covers one cluster) |
+| GKE cluster management fee | $0 (the free tier credit covers one zonal cluster) |
 | Artifact Registry storage | about $0.10 |
 | Everything else | within free tiers |
 
-Terraform creates a monthly budget of about $60 on the project. The amount is 90,000 KRW, because a budget must use the billing account's currency. It alerts the billing account's IAM recipients at 50%, 90%, and 100%.
+Terraform creates a monthly budget of about $125 on the project. The amount is 180,000 KRW, because a budget must use the billing account's currency. It alerts the billing account's IAM recipients at 50%, 90%, and 100%.
 
 To stop all charges, run `make destroy`.
+
+**Why Standard and not Autopilot.** The first version ran on Autopilot, where the two app pods cost about $12 a month. It could not spread across zones on this project: a free-trial billing account has a 250 GB regional SSD quota that cannot be raised, Autopilot put the GKE system pods on its own node with a ~200 GB boot disk, and it then refused to create a node in a second zone. Standard lets us choose two small nodes with `pd-standard` boot disks, which use no SSD quota.
+
+**Why 2 vCPU nodes and not `e2-medium`.** An `e2-medium` node has 940m of allocatable CPU, and the GKE system pods request 630m to 940m of it. When zone f was drained, the system pods moved to the zone c node and preempted the app pod there, so the app had no pods for about three minutes. Two-vCPU nodes leave about 1 vCPU free on each node, enough to take the other zone's system pods and still keep the app pod. On a paid account with a raised quota, Autopilot would be the cheaper choice for an app this small.

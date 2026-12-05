@@ -65,6 +65,13 @@ module "gke" {
   gcp_public_cidrs_access_enabled = false
   dns_allow_external_traffic      = true
 
+  # NodeLocal DNSCache: a DNS cache on every node. Both kube-dns replicas can
+  # land in one zone; without this, losing that zone leaves the other zone's
+  # pods unable to resolve sqladmin.googleapis.com, and the Cloud SQL proxy
+  # fails once its certificate expires. External names go from the node cache
+  # straight to the metadata server, not through kube-dns.
+  dns_cache = true
+
   release_channel             = "REGULAR"
   gateway_api_channel         = "CHANNEL_STANDARD"
   enable_secret_manager_addon = true

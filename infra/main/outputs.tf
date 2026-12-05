@@ -7,11 +7,11 @@ output "region" {
 }
 
 output "cluster_location" {
-  value = google_container_cluster.currencies.location
+  value = module.gke.location
 }
 
 output "cluster_name" {
-  value = google_container_cluster.currencies.name
+  value = module.gke.name
 }
 
 output "artifact_repo" {

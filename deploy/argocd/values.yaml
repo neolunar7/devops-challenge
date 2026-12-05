@@ -1,6 +1,6 @@
 # Argo CD for one application, installed by `make argocd` (argo/argo-cd chart).
 # No SSO, notifications or ApplicationSets. The API server is a ClusterIP
-# Service only: reach it with `kubectl -n argocd port-forward svc/argocd-server 8080:443`.
+# Service only, with no local accounts: use `argocd --core` or kubectl.
 dex:
   enabled: false
 notifications:
@@ -14,6 +14,10 @@ configs:
     # after it pushes a release.
     timeout.reconciliation: 60s
     exec.enabled: "false"
+    # No Argo CD accounts. The generated admin password would sit in a Secret
+    # that the CI identity can read, and Argo CD can do more in the cluster
+    # than CI can. Use `argocd --core` or kubectl, which go through Kubernetes RBAC.
+    admin.enabled: "false"
 
 controller:
   resources:

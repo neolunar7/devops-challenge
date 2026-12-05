@@ -1,7 +1,7 @@
 # Cloud SQL blocks reusing a deleted instance's name for up to a week, so a
 # destroy-and-rebuild needs a fresh name each time.
 resource "random_id" "sql_suffix" {
-  byte_length = 3
+  byte_length=3
 }
 
 resource "google_sql_database_instance" "currencies" {

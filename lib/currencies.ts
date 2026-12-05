@@ -5,5 +5,6 @@ import prisma from './prisma'
 export async function fetchCurrencies() {
   const start = performance.now()
   const currencies = await prisma.currencies.findMany()
-  return { currencies, durationMs: Math.round(performance.now() - start) }
+  const durationMs: string = Math.round(performance.now() - start)
+  return { currencies, durationMs }
 }

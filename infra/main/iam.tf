@@ -33,8 +33,9 @@ resource "google_secret_manager_secret" "db_url" {
 
 # The app reaches Postgres through the Cloud SQL Auth Proxy sidecar on localhost.
 resource "google_secret_manager_secret_version" "db_url" {
-  secret      = google_secret_manager_secret.db_url.id
-  secret_data = "postgresql://${google_sql_user.app.name}:${random_password.db.result}@127.0.0.1:5432/${google_sql_database.currencies.name}?schema=public"
+  secret                 = google_secret_manager_secret.db_url.id
+  secret_data_wo         = "postgresql://${google_sql_user.app.name}:${ephemeral.random_password.db.result}@127.0.0.1:5432/${google_sql_database.currencies.name}?schema=public"
+  secret_data_wo_version = local.db_password_version
 }
 
 # Readers of the secret: the GSA, and the KSA as a direct Workload Identity

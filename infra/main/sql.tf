@@ -39,15 +39,24 @@ resource "google_sql_database" "currencies" {
   instance = google_sql_database_instance.currencies.name
 }
 
-resource "random_password" "db" {
+# The password is ephemeral and reaches Cloud SQL and Secret Manager only
+# through write-only arguments, so it is never stored in Terraform state.
+# Anyone who can read the state (CI's plan identity included) cannot read it.
+# Bump db_password_version to rotate it, then restart the app pods.
+ephemeral "random_password" "db" {
   length  = 32
   special = false
 }
 
+locals {
+  db_password_version = 1
+}
+
 resource "google_sql_user" "app" {
-  name     = "app"
-  instance = google_sql_database_instance.currencies.name
-  password = random_password.db.result
+  name                = "app"
+  instance            = google_sql_database_instance.currencies.name
+  password_wo         = ephemeral.random_password.db.result
+  password_wo_version = local.db_password_version
 
   # Postgres refuses to drop a role that owns tables (Prisma migrations
   # create them as `app`); the instance delete removes it anyway.

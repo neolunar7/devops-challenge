@@ -50,16 +50,25 @@ jobs:
       - name: helm upgrade
         run: make deploy
 
+      # Passes only after 6 consecutive rounds (about 30 s) in which
+      # /api/health reports this commit and the page shows Bitcoin. A response
+      # from an old pod still draining resets the count, so an old pod cannot
+      # pass the check for a broken new release.
       - name: smoke check
         id: smoke
         run: |
-          url="https://$(terraform -chdir=infra/main output -raw hostname)/"
-          for i in $(seq 1 12); do
-            body=$(curl -fsS --max-time 10 "$url" || true)
-            if grep -q Bitcoin <<<"$body"; then echo "OK: $url shows Bitcoin"; exit 0; fi
-            echo "waiting for $url ($i/12)"; sleep 10
+          want=$(git rev-parse --short HEAD)
+          host=$(terraform -chdir=infra/main output -raw hostname)
+          ok=0
+          for i in $(seq 1 60); do
+            version=$(curl -fsS --max-time 5 "https://$host/api/health" | jq -r .version || true)
+            page=$(curl -fsS --max-time 10 "https://$host/" || true)
+            if [ "$version" = "$want" ] && grep -q Bitcoin <<<"$page"; then ok=$((ok+1)); else ok=0; fi
+            echo "round $i: version=${version:-none} page=$(grep -q Bitcoin <<<"$page" && echo ok || echo bad) consecutive=$ok"
+            if [ "$ok" -ge 6 ]; then echo "OK: https://$host serves $want"; exit 0; fi
+            sleep 5
           done
-          echo "FAILED: $url does not show Bitcoin" >&2; exit 1
+          echo "FAILED: https://$host did not serve $want with a working page" >&2; exit 1
 
       # Covers a release that deployed but does not serve.
       - name: roll back on a failed smoke check

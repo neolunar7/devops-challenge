@@ -32,13 +32,13 @@ spec:
       securityContext:
         {{- include "currencies.podSecurityContext" . | nindent 8 }}
       topologySpreadConstraints:
-        # minDomains: without it the scheduler only counts zones that currently
-        # have schedulable nodes, so with one zone available both pods could land
-        # there. With it, the second pod waits for a node in another zone.
+        # ScheduleAnyway: the scheduler still prefers the emptier zone, but when
+        # a zone is lost the surviving zone takes the replacement and any HPA
+        # scale-out. DoNotSchedule (with minDomains: 2) left the replacement
+        # Pending for the whole outage, so one pod carried all traffic.
         - maxSkew: 1
-          minDomains: 2
           topologyKey: topology.kubernetes.io/zone
-          whenUnsatisfiable: DoNotSchedule
+          whenUnsatisfiable: ScheduleAnyway
           labelSelector:
             matchLabels:
               {{- include "currencies.appSelector" . | nindent 14 }}
@@ -55,6 +55,9 @@ spec:
             {{- include "currencies.dbEnv" . | nindent 12 }}
             - name: DB_POOL_MAX
               value: {{ .Values.dbPoolMax | quote }}
+            # Reported by /api/health so a deploy can tell new pods from old.
+            - name: APP_VERSION
+              value: {{ .Values.appVersion | quote }}
           startupProbe:
             httpGet: {path: /api/health, port: http}
             periodSeconds: 2

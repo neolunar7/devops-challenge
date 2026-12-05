@@ -17,7 +17,13 @@ autoscaling:
   maxReplicas: 4
   targetCPUUtilization: 70
 
-dbPoolMax: 5
+# Git commit of the image (`make deploy` sets it); /api/health reports it.
+appVersion: ""
+
+# db-f1-micro: max_connections 25, minus 3 reserved for superusers and ~2
+# held by Cloud SQL's own cloudsqladmin, leaves 20 for the app role.
+# Peak = (maxReplicas 4 + maxSurge 1) x 3 + the migration Job (~2) = 17.
+dbPoolMax: 3
 
 # Zero-downtime rolling update: start the new pod before stopping an old one.
 rollingUpdate:

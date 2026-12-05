@@ -9,15 +9,37 @@ import { fetchCurrencies } from "../lib/currencies";
 export const dynamic = "force-dynamic";
 
 export default async function Home() {
-  const { currencies, durationMs } = await fetchCurrencies();
+  const prices = await fetchCurrencies();
   return (
     <main className="relative flex min-h-screen flex-col items-center justify-center">
       <h1 className="py-4 bg-linear-to-br from-black via-cosmos to-moonpay bg-clip-text text-center font-bold tracking-tight text-transparent text-6xl md:text-7xl inline-block">
         LatestPrices
       </h1>
-      <Suspense fallback={<TablePlaceholder />}>
-        <Table currencies={currencies} durationMs={durationMs} />
-      </Suspense>
+      {prices.kind === "unavailable" ? (
+        <div
+          role="status"
+          className="bg-white/30 p-12 shadow-xl ring-1 ring-gray-900/5 rounded-lg backdrop-blur-lg max-w-xl mx-auto w-full text-center"
+        >
+          <meta httpEquiv="refresh" content="5" />
+          <h2 className="text-xl font-medium">Prices are briefly unavailable</h2>
+          <p className="text-sm text-gray-500 mt-2">
+            This page will refresh in a few seconds.
+          </p>
+        </div>
+      ) : (
+        <Suspense fallback={<TablePlaceholder />}>
+          {prices.kind === "stale" && <meta httpEquiv="refresh" content="10" />}
+          <Table
+            currencies={prices.currencies}
+            delayed={prices.kind === "stale"}
+            caption={
+              prices.kind === "fresh"
+                ? `Fetched ${prices.currencies.length} currencies in ${prices.durationMs}ms`
+                : `Prices may be delayed. Last updated ${prices.asOf.toISOString().slice(11, 19)} UTC.`
+            }
+          />
+        </Suspense>
+      )}
       <p className="font-light text-gray-600 w-full max-w-lg text-center mt-6">
         <Link
           href="https://nextjs.org"

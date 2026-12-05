@@ -89,6 +89,10 @@ spec:
   default:
     connectionDraining:
       drainingTimeoutSec: {{ .Values.connectionDrainingSeconds }}
+    # Request logs, with statusDetails naming why the LB returned a 5xx.
+    logging:
+      enabled: true
+      sampleRate: 1000000
   targetRef:
     group: ""
     kind: Service

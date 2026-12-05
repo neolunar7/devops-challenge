@@ -7,3 +7,5 @@ export async function fetchCurrencies() {
   const currencies = await prisma.currencies.findMany()
   return { currencies, durationMs: Math.round(performance.now() - start) }
 }
+
+export const broken: number = "not a number";

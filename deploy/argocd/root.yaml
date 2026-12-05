@@ -1,0 +1,19 @@
+# Syncs the release that deploy.yml writes to the deploy/production branch.
+# That branch holds one file, production/currencies.yaml: the currencies
+# Application with the chart's Git revision and the scanned image digests.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: releases
+  namespace: argocd
+spec:
+  project: releases
+  source:
+    repoURL: REPO_URL
+    targetRevision: deploy/production
+    path: production
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}

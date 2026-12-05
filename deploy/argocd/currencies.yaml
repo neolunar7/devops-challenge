@@ -1,0 +1,28 @@
+# Template for one release. scripts/release.sh fills the placeholders and
+# commits the result to the deploy/production branch as production/currencies.yaml.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: currencies
+  namespace: argocd
+spec:
+  project: currencies
+  source:
+    repoURL: REPO_URL
+    # The main commit that was built and scanned, so the chart and the images
+    # in a release always come from the same commit.
+    targetRevision: REVISION
+    path: deploy/helm/currencies
+    helm:
+      releaseName: currencies
+      valueFiles: [values-production.yaml]
+      parameters:
+        - {name: image.app, value: APP_IMAGE, forceString: true}
+        - {name: image.migrate, value: MIGRATE_IMAGE, forceString: true}
+        - {name: appVersion, value: APP_VERSION, forceString: true}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: currencies
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [CreateNamespace=true]

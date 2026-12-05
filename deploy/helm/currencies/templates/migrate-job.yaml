@@ -23,6 +23,7 @@ spec:
     spec:
       restartPolicy: Never
       serviceAccountName: {{ .Values.serviceAccountName }}
+      {{- include "currencies.googleApisHosts" . | nindent 6 }}
       automountServiceAccountToken: false
       securityContext:
         {{- include "currencies.podSecurityContext" . | nindent 8 }}

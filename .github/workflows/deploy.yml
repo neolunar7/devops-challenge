@@ -1,7 +1,8 @@
-# Deploys main: builds and pushes images tagged with the commit, scans the
-# pushed digests, upgrades the Helm release to those digests through the
-# cluster's DNS endpoint (the migration hook runs first), smoke-checks the
-# public URL, and rolls back if anything fails.
+# Deploys main through Argo CD: builds and pushes images tagged with the
+# commit, scans the pushed digests, then commits a release (this commit's chart
+# revision and those digests) to the deploy/production branch. Argo CD is the
+# only thing that changes the cluster. This job waits for it, smoke-checks the
+# public URL, and reverts the release commit if either fails.
 # Terraform apply is not here; it stays manual.
 name: deploy
 
@@ -24,6 +25,8 @@ jobs:
     environment: production
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # release.sh resolves the previous release's commit on revert
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: projects/448818670185/locations/global/workloadIdentityPools/github/providers/github
@@ -50,10 +53,10 @@ jobs:
           echo "app=$(cat .build/app.ref)" >> "$GITHUB_OUTPUT"
           echo "migrate=$(cat .build/migrate.ref)" >> "$GITHUB_OUTPUT"
 
-      # Scans the pushed digests that `make deploy` rolls out, not a rebuild.
-      # Fails on HIGH or CRITICAL findings that have a fix, before anything is
-      # deployed. Trivy pulls through the gcloud credential helper that
-      # `make build` configured.
+      # Scans the pushed digests that the release pins, not a rebuild. Fails on
+      # HIGH or CRITICAL findings that have a fix, before anything is released.
+      # Trivy pulls through the gcloud credential helper that `make build`
+      # configured.
       - name: scan app image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -71,10 +74,38 @@ jobs:
           exit-code: "1"
           format: table
 
-      # helm --rollback-on-failure restores the previous release if the
-      # migration Job or the rollout fails.
-      - name: helm upgrade
-        run: make deploy
+      # The chart's production values are committed; they must match the
+      # Terraform outputs that the release will run against.
+      - name: check committed production values
+        run: make values && git diff --exit-code -- deploy/helm/currencies/values-production.yaml
+
+      # Only the deploy key may push deploy/production (branch ruleset), and the
+      # key is a secret of the production environment, which accepts main only.
+      - name: set up the deploy key
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          curl -fsS https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > ~/.ssh/known_hosts
+          {
+            echo "RELEASE_REMOTE=git@github.com:${GITHUB_REPOSITORY}.git"
+            echo "GIT_SSH_COMMAND=ssh -i $HOME/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+            echo "GIT_AUTHOR_NAME=github-actions[bot]"
+            echo "GIT_AUTHOR_EMAIL=41898282+github-actions[bot]@users.noreply.github.com"
+            echo "GIT_COMMITTER_NAME=github-actions[bot]"
+            echo "GIT_COMMITTER_EMAIL=41898282+github-actions[bot]@users.noreply.github.com"
+          } >> "$GITHUB_ENV"
+
+      - name: release to deploy/production
+        run: scripts/release.sh push
+
+      # Passes when Argo CD reports this commit Synced and Healthy (the
+      # migration PreSync hook succeeded and the rollout finished) and the
+      # Deployment runs the scanned app digest.
+      - name: wait for Argo CD
+        id: argocd
+        run: make kubeconfig && scripts/release.sh wait
 
       # Passes only after 6 consecutive rounds (about 30 s) in which
       # /api/health reports this commit and the page shows Bitcoin. A response
@@ -96,7 +127,10 @@ jobs:
           done
           echo "FAILED: https://$host did not serve $want with a working page" >&2; exit 1
 
-      # Covers a release that deployed but does not serve.
-      - name: roll back on a failed smoke check
-        if: failure() && steps.smoke.outcome == 'failure'
-        run: helm rollback currencies --namespace currencies --wait
+      # A release that Argo CD could not make healthy, or that does not serve,
+      # is undone in Git; Argo CD then syncs the previous release back.
+      - name: revert the release
+        if: failure() && (steps.argocd.outcome == 'failure' || steps.smoke.outcome == 'failure')
+        run: |
+          prev=$(scripts/release.sh revert | awk '/^reverted to:/ {print $3}')
+          scripts/release.sh wait "$prev"

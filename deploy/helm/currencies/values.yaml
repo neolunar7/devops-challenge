@@ -61,3 +61,10 @@ connectionDrainingSeconds: 30
 lbSourceRanges:
   - 35.191.0.0/16
   - 130.211.0.0/22
+
+# private.googleapis.com (Private Google Access). The pods resolve these hosts
+# to it, and the egress NetworkPolicy allows 443 only to this range.
+googleApis:
+  ip: 199.36.153.8
+  cidr: 199.36.153.8/30
+  hostnames: [sqladmin.googleapis.com]

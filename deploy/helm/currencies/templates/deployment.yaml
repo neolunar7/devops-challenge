@@ -58,6 +58,11 @@ spec:
             # Reported by /api/health so a deploy can tell new pods from old.
             - name: APP_VERSION
               value: {{ .Values.appVersion | quote }}
+            # Longer than the load balancer's fixed 600 s backend keepalive.
+            # Node's default (5 s) closes idle connections the LB still reuses,
+            # which the LB returns as 503 backend_connection_closed_before_data_sent_to_client.
+            - name: KEEP_ALIVE_TIMEOUT
+              value: "620000"
           startupProbe:
             httpGet: {path: /api/health, port: http}
             periodSeconds: 2

@@ -47,6 +47,10 @@ build: tools
 deploy: tools
 	$(tf_outputs); repo=$$(out artifact_repo); \
 	$(get_credentials); \
+	crd=secretproviderclasses.secrets-store.csi.x-k8s.io; \
+	for i in $$(seq 1 60); do kubectl get crd "$$crd" >/dev/null 2>&1 && break; \
+	  echo "waiting for the Secret Manager add-on CRD on a new cluster ($$i/60)"; sleep 10; done; \
+	kubectl wait --for=condition=Established "crd/$$crd" --timeout=60s; \
 	helm upgrade --install $(RELEASE) $(CHART) \
 	  --namespace $(NAMESPACE) --create-namespace \
 	  --wait --timeout 10m \

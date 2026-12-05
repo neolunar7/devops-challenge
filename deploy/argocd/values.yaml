@@ -1,0 +1,33 @@
+# Argo CD for one application, installed by `make argocd` (argo/argo-cd chart).
+# No SSO, notifications or ApplicationSets. The API server is a ClusterIP
+# Service only: reach it with `kubectl -n argocd port-forward svc/argocd-server 8080:443`.
+dex:
+  enabled: false
+notifications:
+  enabled: false
+applicationSet:
+  replicas: 0
+
+configs:
+  cm:
+    # How often Argo CD polls Git. deploy.yml also asks for a refresh right
+    # after it pushes a release.
+    timeout.reconciliation: 60s
+    exec.enabled: "false"
+
+controller:
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 512Mi}
+repoServer:
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 256Mi}
+server:
+  resources:
+    requests: {cpu: 50m, memory: 96Mi}
+    limits: {memory: 192Mi}
+redis:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 128Mi}

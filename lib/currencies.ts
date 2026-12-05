@@ -27,11 +27,14 @@ function isTransient(error: unknown): boolean {
 }
 
 // After a failure, serve the last good result without touching the DB for a
-// moment: otherwise every request waits out the 5 s timeout during a failover.
+// moment, then let one request at a time probe it. Otherwise every request
+// waits out the 5 s timeout while the database is failing over.
 const BACKOFF_MS = 3000
 
 let lastGood: { currencies: Currency[]; at: Date } | null = null
+let degraded = false
 let skipDbUntil = 0
+let probing = false
 
 function stale(): Prices | null {
   if (!lastGood || Date.now() - lastGood.at.getTime() > STALE_MAX_AGE_MS) return null
@@ -52,18 +55,24 @@ async function queryWithRetry(): Promise<Currency[]> {
 }
 
 export async function fetchCurrencies(): Promise<Prices> {
-  if (Date.now() < skipDbUntil) {
+  if (degraded && (probing || Date.now() < skipDbUntil)) {
     const cached = stale()
     if (cached) return cached
   }
   const start = performance.now()
+  const isProbe = degraded
+  if (isProbe) probing = true
   try {
     const currencies = await queryWithRetry()
     lastGood = { currencies, at: new Date() }
+    degraded = false
     return { kind: 'fresh', currencies, durationMs: Math.round(performance.now() - start) }
   } catch (error) {
     console.error('DB query failed, serving fallback:', error)
+    degraded = true
     skipDbUntil = Date.now() + BACKOFF_MS
     return stale() ?? { kind: 'unavailable' }
+  } finally {
+    if (isProbe) probing = false
   }
 }

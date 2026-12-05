@@ -1,12 +1,23 @@
-# Ignore .git folder
+# VCS and CI
 .git
+.github
 
-# Ignore node_modules folder
+# Dependencies and build output (rebuilt inside the image)
 node_modules
-
-# Ignore .env file
-.env
-
-# Ignore .next and .turbo folders
+.pnpm-store
 .next
 .turbo
+prisma/generated
+*.tsbuildinfo
+next-env.d.ts
+
+# Local env files must never reach the build context
+.env*
+
+# Editor, docs and container definitions
+.vscode
+.DS_Store
+*.md
+Dockerfile
+.dockerignore
+docker-compose.yaml

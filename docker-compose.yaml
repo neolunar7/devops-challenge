@@ -10,16 +10,35 @@ services:
       - 5432:5432
     volumes:
       - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d currencies"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  migrate:
+    build:
+      context: .
+      target: migrator
+    restart: "no"
+    environment:
+      POSTGRES_PRISMA_URL: postgres://postgres:postgres@postgres:5432/currencies?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   nextjs:
-    build: .
+    build:
+      context: .
+      target: runner
     restart: always
     environment:
-      POSTGRES_PRISMA_URL: postgres://postgres:postgres@host.docker.internal:5432/currencies?schema=public
+      POSTGRES_PRISMA_URL: postgres://postgres:postgres@postgres:5432/currencies?schema=public
     ports:
       - 3000:3000
     depends_on:
-      - postgres
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   postgres:

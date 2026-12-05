@@ -5,8 +5,9 @@ resource "google_compute_network" "currencies" {
   depends_on = [google_project_service.apis]
 }
 
-# Private nodes have no external IP and there is no Cloud NAT, so Private
-# Google Access is how they reach Artifact Registry and Google APIs.
+# Private nodes have no external IP. Private Google Access is how they reach
+# Artifact Registry and Google APIs; Cloud NAT (below) is the only path to the
+# rest of the internet, which Argo CD needs for its images and for GitHub.
 resource "google_compute_subnetwork" "currencies" {
   name                     = "currencies-${var.region}"
   region                   = var.region
@@ -43,4 +44,26 @@ resource "google_service_networking_connection" "psa" {
   # Cloud SQL keeps the peering busy for a while after the instance is
   # deleted; drop the peering so `terraform destroy` can delete the VPC.
   deletion_policy = "REMOVE_PEERING"
+}
+
+# Outbound internet for the cluster's nodes and pods. Nothing inbound. The
+# app's NetworkPolicy still allows it only DNS, the metadata server, Cloud SQL
+# and the private.googleapis.com range, so NAT is used by Argo CD and image pulls.
+resource "google_compute_router" "nat" {
+  name    = "currencies-nat"
+  region  = var.region
+  network = google_compute_network.currencies.id
+}
+
+resource "google_compute_router_nat" "nat" {
+  name                               = "currencies-nat"
+  router                             = google_compute_router.nat.name
+  region                             = var.region
+  nat_ip_allocate_option             = "AUTO_ONLY"
+  source_subnetwork_ip_ranges_to_nat = "LIST_OF_SUBNETWORKS"
+
+  subnetwork {
+    name                    = google_compute_subnetwork.currencies.id
+    source_ip_ranges_to_nat = ["ALL_IP_RANGES"]
+  }
 }

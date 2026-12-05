@@ -32,9 +32,11 @@ rollingUpdate:
 
 resources:
   # Measured: the app writes ~4 KB to /tmp and .next/cache.
+  # CPU measured at 20 RPS over 2 pods: ~250m per pod, in bursts past 500m,
+  # so a 500m limit throttled 20-26% of periods. The HPA targets 70% of the request.
   app:
-    requests: {cpu: 100m, memory: 256Mi, ephemeral-storage: 256Mi}
-    limits: {cpu: 500m, memory: 256Mi}
+    requests: {cpu: 250m, memory: 256Mi, ephemeral-storage: 256Mi}
+    limits: {cpu: 1000m, memory: 256Mi}
   migrate:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {cpu: 500m, memory: 512Mi}

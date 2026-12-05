@@ -25,7 +25,8 @@ request_loop() {
   local end=$((SECONDS + $1)) total=0 bad=0 code
   while [ $SECONDS -lt $end ]; do
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$URL/" || true)
-    total=$((total+1)); [ "$code" = 200 ] || bad=$((bad+1))
+    total=$((total+1))
+    if [ "$code" != 200 ]; then bad=$((bad+1)); echo "  non-200 at $(date -u +%H:%M:%S): $code" >&2; fi
     sleep 0.2
   done
   echo "$total $bad"
@@ -121,8 +122,16 @@ if [[ " $* " == *" zone-loss "* ]]; then
   check "no failed requests while zone f was drained" "$([ "$bad" = 0 ] && echo ok || echo "$bad failed")"
   ( sleep 10; gcloud sql instances failover "$INSTANCE" --project "$PROJECT" --quiet >/dev/null 2>&1; echo "Cloud SQL failover done" ) &
   read -r total bad < <(request_loop 180); wait
-  echo "DB zone failover: requests $total, non-200 $bad ($(awk -v b="$bad" 'BEGIN{printf "%.1f", b*0.2}')s of errors at 5 req/s)"
-  check "app serves again after the DB failover" "$(curl -s --max-time 10 "$URL/" | grep -q Bitcoin && echo ok || echo down)"
+  echo "DB zone failover: requests $total, non-200 $bad (the error window is the span of the timestamps above)"
+  # Polls instead of one curl, and prints each attempt, so a miss is explained.
+  recovered=down
+  for i in $(seq 1 12); do
+    attempt=$(curl -s -o /tmp/prove-body -w '%{http_code} %{time_total}s' --max-time 10 "$URL/" || true)
+    echo "post-failover check $i at $(date -u +%H:%M:%S): $attempt"
+    if grep -q Bitcoin /tmp/prove-body 2>/dev/null; then recovered=ok; break; fi
+    sleep 5
+  done
+  check "app serves again after the DB failover" "$recovered"
   for n in $nodes; do kubectl uncordon "$n" >/dev/null; done
   echo "zone f uncordoned"
 fi

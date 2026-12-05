@@ -1,5 +1,6 @@
 # Budgets must use the billing account's currency, which is KRW.
-# 90,000 KRW is roughly USD 60.
+# 180,000 KRW is roughly USD 125, just above the ~USD 122/month estimate
+# in the README, so the 100% alert means spend went past the plan.
 resource "google_billing_budget" "currencies" {
   billing_account = data.google_project.this.billing_account
   display_name    = "${var.project_id} monthly"
@@ -11,7 +12,7 @@ resource "google_billing_budget" "currencies" {
   amount {
     specified_amount {
       currency_code = "KRW"
-      units         = "90000"
+      units         = "180000"
     }
   }
 

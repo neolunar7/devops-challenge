@@ -1,0 +1,45 @@
+# Required. `make deploy` fills these from `terraform -chdir=infra/main output -json`.
+image:
+  app: ""      # us-central1-docker.pkg.dev/<project>/currencies/app:<git sha>
+  migrate: ""  # us-central1-docker.pkg.dev/<project>/currencies/migrate:<git sha>
+gsaEmail: ""               # GSA the KSA impersonates through Workload Identity
+cloudsqlConnectionName: "" # <project>:<region>:<instance>
+dbUrlSecret: ""            # projects/<id>/secrets/<name>/versions/latest
+staticIpName: ""           # global static IP for the Gateway
+hostname: ""               # <ip with dashes>.sslip.io
+certmapName: ""            # Certificate Manager certificate map
+psaCidr: ""                # Cloud SQL private services access range
+
+serviceAccountName: currencies-app  # fixed: the Workload Identity binding names it
+
+autoscaling:
+  minReplicas: 2
+  maxReplicas: 4
+  targetCPUUtilization: 70
+
+dbPoolMax: 5
+
+resources:
+  app:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+  migrate:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+  cloudSqlProxy:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 200m, memory: 128Mi}
+
+cloudSqlProxy:
+  image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.28.2
+
+# Seconds the pod keeps serving after deletion so the load balancer can
+# detach it from the NEG first. See README "Zero-downtime pod deletion".
+preStopSleepSeconds: 40
+terminationGracePeriodSeconds: 75
+connectionDrainingSeconds: 30
+
+# Google Front End and health-check source ranges for the global external ALB.
+lbSourceRanges:
+  - 35.191.0.0/16
+  - 130.211.0.0/22

@@ -81,8 +81,11 @@ spec:
             cidr: {{ required "psaCidr is required" .Values.psaCidr }}
       ports:
         - {protocol: TCP, port: 3307}
-    # Google APIs (sqladmin for the proxy's certificate and instance lookup).
-    # Nodes are private and there is no Cloud NAT, so 443 reaches only Google
-    # APIs through Private Google Access.
-    - ports:
+    # Google APIs (sqladmin for the proxy's certificate and instance lookup),
+    # through the private.googleapis.com range only. The pods' hostAliases
+    # send those hosts there, so Cloud NAT gives the pods no other 443 egress.
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.googleApis.cidr }}
+      ports:
         - {protocol: TCP, port: 443}

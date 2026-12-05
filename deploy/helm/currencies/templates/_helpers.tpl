@@ -84,3 +84,15 @@ keeps its DB connection while draining and a Job still completes.
   securityContext:
     {{- include "currencies.containerSecurityContext" . | nindent 4 }}
 {{- end }}
+
+{{/*
+Points the Google API hosts the Cloud SQL Auth Proxy calls at the
+private.googleapis.com range, which Private Google Access serves. The egress
+NetworkPolicy allows 443 only to that range, so the pods cannot reach the rest
+of the internet through Cloud NAT.
+*/}}
+{{- define "currencies.googleApisHosts" -}}
+hostAliases:
+  - ip: {{ .Values.googleApis.ip }}
+    hostnames: {{ toJson .Values.googleApis.hostnames }}
+{{- end }}

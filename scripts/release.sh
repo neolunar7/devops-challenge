@@ -111,7 +111,10 @@ wait_release() {
         (.status.operationState.operation.sync.revision // ""), (.status.operationState.phase // "none") ]
       as [$want, $rev, $sync, $health, $oprev, $op]
       | (if $oprev == $sha and ($op == "Failed" or $op == "Error") then "FAILED"
-         elif $want == $sha and $rev == $sha and $sync == "Synced" and $health == "Healthy" and $op == "Succeeded" then "OK"
+         # A revert to a release that is still live needs no new sync, so the
+         # last operation can belong to another commit; it only must be over.
+         elif $want == $sha and $rev == $sha and $sync == "Synced" and $health == "Healthy"
+           and ($op == "Succeeded" or ($oprev != $sha and $op != "Running" and $op != "Terminating")) then "OK"
          else "WAIT" end)
         + " target=\($want[0:7]) synced=\($rev[0:7]) sync=\($sync) health=\($health) op=\($op)"' || echo "WAIT no application yet")
     echo "$s"

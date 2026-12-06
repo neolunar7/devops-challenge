@@ -12,7 +12,8 @@ TF_MAIN      := infra/main
 CHART        := deploy/helm/currencies
 NAMESPACE    := currencies
 TAG          ?= $(shell git rev-parse --short HEAD)
-ARGOCD_CHART := 10.20.3
+# The argo-cd chart as an OCI artifact: helm checks the digest before it installs.
+ARGOCD_CHART := oci://ghcr.io/argoproj/argo-helm/argo-cd:10.20.3@sha256:63be93f64ad59ee7d54b67632a6eab8bc154452a446c8645e253c4e88443f8b4
 
 # Reads infra/main's outputs once; `out NAME` prints one value, or nothing and
 # an error if it is missing (the chart's `required` checks then stop helm).
@@ -79,15 +80,14 @@ values: tools
 	    echo "$${kv%%=*}: \"$$(out "$${kv#*=}")\""; done; } >$(CHART)/values-production.yaml
 
 # Installs Argo CD (ClusterIP only), its projects, and the root Application
-# that follows the deploy/production branch.
+# that follows deploy/argocd/release on main.
 argocd: tools
 	$(tf_outputs); $(get_credentials); \
 	crd=secretproviderclasses.secrets-store.csi.x-k8s.io; \
 	for i in $$(seq 1 60); do kubectl get crd "$$crd" >/dev/null 2>&1 && break; \
 	  echo "waiting for the Secret Manager add-on CRD on a new cluster ($$i/60)"; sleep 10; done; \
 	kubectl wait --for=condition=Established "crd/$$crd" --timeout=60s; \
-	helm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-helm \
-	  --version $(ARGOCD_CHART) --namespace argocd --create-namespace \
+	helm upgrade --install argocd $(ARGOCD_CHART) --namespace argocd --create-namespace \
 	  --values deploy/argocd/values.yaml --wait --timeout 10m; \
 	repo_url=$$(git remote get-url origin | sed -E 's#^git@github.com:#https://github.com/#; s#(\.git)?$$#.git#'); \
 	{ cat deploy/argocd/projects.yaml; echo ---; cat deploy/argocd/root.yaml; } \

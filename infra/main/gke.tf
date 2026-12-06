@@ -37,8 +37,8 @@ resource "google_project_iam_member" "nodes" {
 }
 
 module "gke" {
-  source  = "terraform-google-modules/kubernetes-engine/google//modules/private-cluster"
-  version = "47.1.0"
+  # v47.1.0, by commit: a registry version is a git tag, which can move.
+  source = "git::https://github.com/terraform-google-modules/terraform-google-kubernetes-engine.git//modules/private-cluster?ref=5b11fc68e2c1708928cd2abc05c12ba65a6c4026"
 
   project_id          = var.project_id
   name                = "currencies"

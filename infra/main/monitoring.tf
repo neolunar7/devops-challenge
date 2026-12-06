@@ -251,35 +251,36 @@ resource "google_monitoring_dashboard" "currencies" {
             denominator = null
           }
         },
-        ] : {
-        xPos   = (i % 2) * 6
-        yPos   = floor(i / 2) * 4
-        width  = 6
-        height = 4
-        widget = {
-          title = w.title
-          xyChart = {
-            dataSets = [{
-              plotType = "LINE"
-              # Branches differ in shape, so each is encoded to a string first.
-              timeSeriesQuery = jsondecode(w.ts.denominator == null ? jsonencode({
-                timeSeriesFilter = {
-                  filter = w.ts.filter
-                  aggregation = merge(
-                    { alignmentPeriod = "60s", perSeriesAligner = w.ts.aligner },
-                    jsondecode(w.ts.reducer == null ? "{}" : jsonencode({ crossSeriesReducer = w.ts.reducer, groupByFields = w.ts.groupBy })),
-                  )
-                }
-                }) : jsonencode({
-                timeSeriesFilterRatio = {
-                  numerator   = { filter = w.ts.filter, aggregation = { alignmentPeriod = "60s", perSeriesAligner = w.ts.aligner, crossSeriesReducer = w.ts.reducer } }
-                  denominator = { filter = w.ts.denominator, aggregation = { alignmentPeriod = "60s", perSeriesAligner = w.ts.aligner, crossSeriesReducer = w.ts.reducer } }
-                }
-              }))
-            }]
+        # Written the way the API returns it (zero positions and empty lists
+        # left out, targetAxis set), so plans show no diff after an apply.
+        ] : merge({ for k, v in { xPos = (i % 2) * 6, yPos = floor(i / 2) * 4 } : k => v if v != 0 }, {
+          width  = 6
+          height = 4
+          widget = {
+            title = w.title
+            xyChart = {
+              dataSets = [{
+                plotType   = "LINE"
+                targetAxis = "Y1"
+                # Branches differ in shape, so each is encoded to a string first.
+                timeSeriesQuery = jsondecode(w.ts.denominator == null ? jsonencode({
+                  timeSeriesFilter = {
+                    filter = w.ts.filter
+                    aggregation = merge(
+                      { alignmentPeriod = "60s", perSeriesAligner = w.ts.aligner },
+                      jsondecode(w.ts.reducer == null ? "{}" : jsonencode(merge({ crossSeriesReducer = w.ts.reducer }, length(w.ts.groupBy) == 0 ? {} : { groupByFields = w.ts.groupBy }))),
+                    )
+                  }
+                  }) : jsonencode({
+                  timeSeriesFilterRatio = {
+                    numerator   = { filter = w.ts.filter, aggregation = { alignmentPeriod = "60s", perSeriesAligner = w.ts.aligner, crossSeriesReducer = w.ts.reducer } }
+                    denominator = { filter = w.ts.denominator, aggregation = { alignmentPeriod = "60s", perSeriesAligner = w.ts.aligner, crossSeriesReducer = w.ts.reducer } }
+                  }
+                }))
+              }]
+            }
           }
-        }
-      }]
+      })]
     }
   })
 }

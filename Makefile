@@ -59,13 +59,12 @@ build: tools
 	done
 
 # Argo CD owns the release. `make deploy` installs or upgrades Argo CD, then
-# releases HEAD (which must be pushed): scripts/release.sh commits the chart
-# revision and the image digests to the deploy/production branch and waits
-# until Argo CD runs them. On this repo only deploy.yml can push that branch.
+# releases HEAD (which must be pushed): scripts/release.sh sets the image
+# digests on the Application, syncs that commit and waits until Argo CD runs it.
 deploy: values argocd
 	@git diff --exit-code --quiet -- $(CHART)/values-production.yaml || \
 	  { echo "deploy: $(CHART)/values-production.yaml changed; commit and push it" >&2; exit 1; }
-	scripts/release.sh push
+	scripts/release.sh sync
 	scripts/release.sh wait
 
 # Writes the chart's production values from infra/main's outputs. They are
@@ -90,7 +89,7 @@ argocd: tools
 	  --version $(ARGOCD_CHART) --namespace argocd --create-namespace \
 	  --values deploy/argocd/values.yaml --wait --timeout 10m; \
 	repo_url=$$(git remote get-url origin | sed -E 's#^git@github.com:#https://github.com/#; s#(\.git)?$$#.git#'); \
-	{ cat deploy/argocd/projects.yaml; echo ---; cat deploy/argocd/root.yaml; } \
+	{ cat deploy/argocd/projects.yaml; echo ---; cat deploy/argocd/currencies.yaml; } \
 	  | sed "s#REPO_URL#$$repo_url#" | kubectl apply -f -
 
 # Points kubectl at the cluster (deploy.yml uses it before scripts/release.sh wait).
@@ -113,7 +112,7 @@ verify: tools
 # The bootstrap state bucket is kept.
 destroy: tools
 	$(tf_outputs); $(get_credentials); \
-	kubectl -n argocd delete application releases currencies --ignore-not-found --wait; \
+	kubectl -n argocd delete application currencies --ignore-not-found --wait; \
 	kubectl delete namespace $(NAMESPACE) --ignore-not-found --wait --timeout 15m; \
 	helm uninstall argocd --namespace argocd --ignore-not-found --wait; \
 	kubectl delete namespace argocd --ignore-not-found --wait --timeout 5m; \

@@ -13,6 +13,7 @@ WORKDIR /app
 
 FROM base AS manifests
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml prisma.config.ts ./
+COPY migrator/package.json migrator/package.json
 COPY lib/db-url.ts lib/db-url.ts
 COPY prisma/schema.prisma prisma/schema.prisma
 
@@ -20,11 +21,14 @@ FROM manifests AS deps
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm install --frozen-lockfile --store-dir /pnpm/store
 
-# The migrator only needs the prisma CLI, so it gets the production
-# dependencies without the optional platform binaries (next's SWC, sharp).
-FROM manifests AS migrator-deps
+# The migrator runs only `prisma migrate deploy`, so it gets the workspace
+# package migrator/ (prisma and dotenv, from the same lockfile) and none of
+# the app's dependencies.
+FROM base AS migrator-deps
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY migrator/package.json migrator/package.json
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
-    pnpm install --frozen-lockfile --prod --no-optional --store-dir /pnpm/store
+    pnpm --filter migrator deploy --prod --store-dir /pnpm/store /out
 
 FROM base AS builder
 COPY --from=deps /app/node_modules ./node_modules
@@ -43,8 +47,8 @@ WORKDIR /app
 
 FROM runtime AS migrator
 ENV CHECKPOINT_DISABLE=1
-COPY --from=migrator-deps /app/node_modules ./node_modules
-COPY package.json prisma.config.ts ./
+COPY --from=migrator-deps /out/node_modules ./node_modules
+COPY prisma.config.ts ./
 COPY lib/db-url.ts lib/db-url.ts
 COPY prisma/schema.prisma prisma/schema.prisma
 COPY prisma/migrations prisma/migrations

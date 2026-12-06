@@ -63,6 +63,7 @@ The app will be available at [http://localhost:3000](http://localhost:3000).
 │   └── table-placeholder.tsx  # Loading skeleton
 ├── lib/
 │   └── prisma.ts         # Prisma client with pg adapter
+├── migrator/             # The migrator image's only dependencies (prisma CLI, dotenv)
 ├── prisma/
 │   ├── schema.prisma     # Database schema
 │   ├── generated/        # Generated Prisma client (gitignored)

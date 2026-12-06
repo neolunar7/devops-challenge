@@ -39,7 +39,7 @@ image_ref() { # NAME SHORT_SHA
 # Opens a PR into main that sets FILE to CONTENT_PATH, auto-merges it once the
 # required checks pass, and waits until it is merged.
 open_pr() { # BRANCH TITLE BODY CONTENT_PATH
-  local branch=$1 title=$2 body=$3 content=$4 main blob pr state deadline
+  local branch=$1 title=$2 body=$3 content=$4 main blob head pr state deadline
   if gh api "repos/$repo/contents/$FILE?ref=main" -q .content 2>/dev/null | base64 -d | cmp -s - "$content"; then
     echo "release: main already has this release"; return
   fi
@@ -47,11 +47,12 @@ open_pr() { # BRANCH TITLE BODY CONTENT_PATH
   gh api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1 || true
   gh api "repos/$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$main" >/dev/null
   blob=$(gh api "repos/$repo/contents/$FILE?ref=$branch" -q .sha 2>/dev/null || true)
-  gh api -X PUT "repos/$repo/contents/$FILE" -f branch="$branch" -f message="$title" \
-    -f content="$(base64 <"$content" | tr -d '\n')" ${blob:+-f sha="$blob"} >/dev/null
+  head=$(gh api -X PUT "repos/$repo/contents/$FILE" -f branch="$branch" -f message="$title" \
+    -f content="$(base64 <"$content" | tr -d '\n')" ${blob:+-f sha="$blob"} -q .commit.sha)
   pr=$(gh pr create -R "$repo" --base main --head "$branch" --title "$title" --body "$body")
   echo "opened $pr"
-  gh pr merge -R "$repo" "$pr" --auto --merge >/dev/null
+  # Merges only the commit written here, not anything pushed to the branch later.
+  gh pr merge -R "$repo" "$pr" --auto --merge --match-head-commit "$head" >/dev/null
   deadline=$((SECONDS + MERGE_TIMEOUT_S))
   while [ "$SECONDS" -lt "$deadline" ]; do
     state=$(gh pr view -R "$repo" "$pr" --json state -q .state)

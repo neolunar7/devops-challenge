@@ -12,6 +12,23 @@ updates:
     ignore:
       - dependency-name: node
         update-types: ["version-update:semver-major"]
+  # Argo CD's images (repository + tag@digest in its Helm values) and the
+  # app chart's Cloud SQL proxy image.
+  - package-ecosystem: docker
+    directories: [/deploy/argocd, /deploy/helm/currencies]
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+  # The local Postgres in docker-compose.yaml.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

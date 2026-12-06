@@ -27,4 +27,7 @@ spec:
     namespace: currencies
   syncPolicy:
     automated: {prune: true, selfHeal: true}
+    # A failed sync is final: deploy.yml reverts it. Argo CD's default of 5
+    # retries held a failed migration for about 9 minutes.
+    retry: {limit: 0}
     syncOptions: [CreateNamespace=true]

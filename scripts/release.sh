@@ -83,11 +83,14 @@ wait_release() {
          # Health from a refresh that started after the sync finished, not before it.
          elif $op == "Succeeded" and $health == "Healthy"
            and (.status.reconciledAt // "") > (.status.operationState.finishedAt // "~") then "OK"
+         elif $op == "Succeeded" then "REFRESH"
          else "WAIT" end)
         + " sync=\($rev[0:7]) op=\($op) health=\($health)"
         + (if $op == "Failed" or $op == "Error" then " message=\(.status.operationState.message)" else "" end)')
     echo "$s"
     case $s in
+      # Ask for a refresh now instead of at Argo CD's next 60 s poll.
+      REFRESH*) kubectl -n argocd annotate application currencies argocd.argoproj.io/refresh=normal --overwrite >/dev/null ;;
       FAILED*) echo "FAILED: Argo CD could not sync $(git rev-parse --short "$sha")" >&2; return 1 ;;
       OK*)
         want=$(app get -o jsonpath='{.spec.source.helm.parameters[?(@.name=="image.app")].value}')

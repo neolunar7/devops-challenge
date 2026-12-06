@@ -69,7 +69,7 @@ spec:
             periodSeconds: 2
             failureThreshold: 30
           readinessProbe:
-            httpGet: {path: /api/health, port: http}
+            httpGet: {path: /api/not-ready, port: http}
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 2

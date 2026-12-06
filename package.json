@@ -19,10 +19,10 @@
   "dependencies": {
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
-    "dotenv": "17.2.3",
+    "dotenv": "catalog:",
     "next": "16.5.0",
     "pg": "8.17.2",
-    "prisma": "7.10.1",
+    "prisma": "catalog:",
     "react": "19.2.3",
     "react-dom": "19.2.3"
   },

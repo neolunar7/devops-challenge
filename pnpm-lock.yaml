@@ -3,6 +3,16 @@ lockfileVersion: '9.0'
 settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
+  injectWorkspacePackages: true
+
+catalogs:
+  default:
+    dotenv:
+      specifier: 17.2.3
+      version: 17.2.3
+    prisma:
+      specifier: 7.10.1
+      version: 7.10.1
 
 overrides:
   cross-spawn@7: ^7.1.0
@@ -21,7 +31,7 @@ importers:
         specifier: 7.10.1
         version: 7.10.1(prisma@7.10.1(@types/node@22.19.7)(@types/react-dom@19.2.3(@types/react@19.2.9))(@types/react@19.2.9)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(typescript@5.9.3))(typescript@5.9.3)
       dotenv:
-        specifier: 17.2.3
+        specifier: 'catalog:'
         version: 17.2.3
       next:
         specifier: 16.5.0
@@ -30,7 +40,7 @@ importers:
         specifier: 8.17.2
         version: 8.17.2
       prisma:
-        specifier: 7.10.1
+        specifier: 'catalog:'
         version: 7.10.1(@types/node@22.19.7)(@types/react-dom@19.2.3(@types/react@19.2.9))(@types/react@19.2.9)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(typescript@5.9.3)
       react:
         specifier: 19.2.3
@@ -75,6 +85,15 @@ importers:
       typescript:
         specifier: 5.9.3
         version: 5.9.3
+
+  migrator:
+    dependencies:
+      dotenv:
+        specifier: 'catalog:'
+        version: 17.2.3
+      prisma:
+        specifier: 'catalog:'
+        version: 7.10.1(@types/node@22.19.7)(@types/react-dom@19.2.3(@types/react@19.2.9))(@types/react@19.2.9)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(typescript@5.9.3)
 
 packages:
 

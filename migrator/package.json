@@ -1,0 +1,8 @@
+{
+  "name": "migrator",
+  "private": true,
+  "dependencies": {
+    "dotenv": "catalog:",
+    "prisma": "catalog:"
+  }
+}

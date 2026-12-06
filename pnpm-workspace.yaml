@@ -1,3 +1,14 @@
+# The migrator image installs only migrator/'s dependencies. The versions it
+# shares with the app live in the catalog, so one bump moves both images.
+packages:
+  - migrator
+# `pnpm deploy` installs migrator/ from this lockfile only with this set.
+injectWorkspacePackages: true
+
+catalog:
+  dotenv: 17.2.3
+  prisma: 7.10.1
+
 ignoredBuiltDependencies:
   - sharp
   - unrs-resolver

@@ -1,0 +1,29 @@
+# Weekly check of the pins that Dependabot cannot bump (the Argo CD chart, the
+# GKE module, pnpm, BuildKit, gcloud, terraform, helm, Node in .nvmrc). The run
+# fails while any is behind upstream, which emails the repo owner, and its
+# summary lists what to bump (README "Pinned dependencies").
+name: pins
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  outdated:
+    name: pins behind upstream
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          scripts/outdated-pins.sh > outdated.txt 2>&1
+          code=$?
+          { echo "### Pins behind upstream"; echo; echo '```'; cat outdated.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat outdated.txt
+          exit "$code"

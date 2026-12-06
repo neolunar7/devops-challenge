@@ -23,16 +23,24 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 10.34.9
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: pnpm
+      # Corepack installs the pnpm in package.json's packageManager and checks
+      # its sha512 (pnpm/action-setup drops the hash).
+      - run: corepack enable && corepack install
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
+
+  pins:
+    name: pinned dependencies
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scripts/check-pins.sh
 
   image:
     name: docker build + scan
@@ -44,6 +52,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # BuildKit by digest; the action's default is the moving buildx-stable-1 tag.
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -70,6 +81,7 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.3.2
+      - run: scripts/verify-tools.sh helm
       # The chart's required values, with placeholders.
       - run: |
           cat > /tmp/ci-values.yaml <<'VALUES'
@@ -102,6 +114,7 @@ jobs:
         with:
           terraform_version: 1.15.7
           terraform_wrapper: false
+      - run: scripts/verify-tools.sh terraform
       - run: terraform fmt -check -recursive -diff infra
       - run: |
           terraform -chdir=infra/bootstrap init -backend=false -input=false

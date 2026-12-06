@@ -200,7 +200,7 @@ A pull request's author controls the workflow file it runs, so pull requests get
 1. `make build` pushes `app` and `migrate` tagged with the short commit SHA and writes each pushed digest to `.build/<name>.ref` as `<repo>/<name>:<sha>@sha256:<digest>`.
 2. Trivy scans those two refs, with the same HIGH/CRITICAL fixed-only rule as the PR scan. A finding fails the job before anything is released.
 3. `make values` must reproduce the committed `values-production.yaml` from the Terraform outputs, so a release never runs against stale infrastructure names.
-4. `scripts/release.sh pr` writes the release file `deploy/argocd/release/currencies.yaml`: the `currencies` Application pinned to this `main` commit for the chart and to the two scanned `tag@sha256` refs. It opens a PR with only that change through the GitHub App, turns on auto-merge, and waits until the PR merges after the five required checks.
+4. `scripts/release.sh pr` writes the release file `deploy/argocd/release/currencies.yaml`: the `currencies` Application pinned to this `main` commit for the chart and to the two scanned `tag@sha256` refs. It opens a PR with only that change through the GitHub App, turns on auto-merge, and waits until the PR merges after the six required checks.
 5. Argo CD's root Application `releases` follows `deploy/argocd/release` on `main` and applies the new `currencies` Application, which renders the chart at the pinned commit and applies it in sync waves: the ServiceAccount, SecretProviderClass and NetworkPolicies, then the migration Job, then the Deployment and the rest (see [the wave table](#design-choices)). A failed migration stops the sync before the Deployment changes. The Application allows no sync retries, so the failure shows within a minute instead of after Argo CD's default 5 retries (about 9 minutes).
 6. `scripts/release.sh wait` passes when Argo CD reports this commit Synced and Healthy, the sync operation Succeeded, and the Deployment runs the release's app digest. A failed sync fails the step at once; otherwise it times out after 10 minutes.
 7. A smoke check needs 6 consecutive rounds, about 30 seconds, in which `/api/health` reports the new commit and the page shows `Bitcoin`. A response from an old pod that is still draining resets the count, so an old pod cannot pass the check for a broken release.
@@ -208,18 +208,18 @@ A pull request's author controls the workflow file it runs, so pull requests get
 
 **The deployed image is the scanned image.** The release pins both images by digest, so a re-pushed Artifact Registry tag cannot swap the image between the scan and the rollout. The chart revision is pinned to the same commit, so a chart change on `main` reaches the cluster only in a release whose images passed the scan. The Cloud SQL proxy image is pinned by digest in `values.yaml`.
 
-**Why a bot PR into `main`.** Argo CD follows `main` only, and `main` takes changes only through a pull request with the five checks. Three ways were weighed:
+**Why a bot PR into `main`.** Argo CD follows `main` only, and `main` takes changes only through a pull request with the six checks. Three ways were weighed:
 
 | | Bot PR into `main` (chosen) | CI starts the sync | Deploy key bypasses `main`'s ruleset |
 | --- | --- | --- | --- |
-| How | after the scan, a GitHub App opens a PR that changes only the release file, auto-merged after the 5 checks; Argo CD applies it | after the scan, `deploy.yml` sets the digests on the Application and syncs the merge commit | `deploy.yml` pushes the release file straight to `main` |
+| How | after the scan, a GitHub App opens a PR that changes only the release file, auto-merged after the 6 checks; Argo CD applies it | after the scan, `deploy.yml` sets the digests on the Application and syncs the merge commit | `deploy.yml` pushes the release file straight to `main` |
 | Release in Git | yes, one reviewed commit per release on `main` | no: it lives on the Application and in its sync history in the cluster | yes |
 | Costs | a GitHub App, repo auto-merge, a second CI round per release (and per revert) | a lost cluster loses the release record | the key could push anything to `main` |
 | Verdict | used | used while the App did not exist, then replaced | rejected |
 
 The release file is the whole pinned Application, not only the digests. If Argo CD followed `main` for the chart and read only the digests from a file, every chart change would reach the cluster as soon as its PR merged, before the build and the scan, and a revert of the digests would not undo the chart. Pinning the chart commit in the same file keeps both in one release and one revert.
 
-Merging a release PR does not start another deploy: `deploy.yml` ignores pushes that change only `deploy/argocd/release/`, and the run that opened the PR waits for Argo CD and checks the result. The same filter means a person's PR that edits only the release file is applied by Argo CD after review and the five checks, without `deploy.yml`'s wait, smoke check or revert; release through `deploy.yml` instead. The App can write contents and pull requests in this repository only. Its key is a secret of the `production` environment, which accepts `main` only, and the token it mints expires after an hour. The bot's PR still needs the five checks; the App cannot bypass the `main` ruleset.
+Merging a release PR does not start another deploy: `deploy.yml` ignores pushes that change only `deploy/argocd/release/`, and the run that opened the PR waits for Argo CD and checks the result. The same filter means a person's PR that edits only the release file is applied by Argo CD after review and the six checks, without `deploy.yml`'s wait, smoke check or revert; release through `deploy.yml` instead. The App can write contents and pull requests in this repository only. Its key is a secret of the `production` environment, which accepts `main` only, and the token it mints expires after an hour. The bot's PR still needs the six checks; the App cannot bypass the `main` ruleset.
 
 **Why not Argo CD Image Updater.** It would let a controller in the cluster pick the image tag and write it back to Git. Here the image must be exactly the digest that CI scanned, and the chart must come from the same commit. A release written by the job that ran the scan keeps those two facts in one commit.
 
@@ -230,13 +230,43 @@ Merging a release PR does not start another deploy: `deploy.yml` ignores pushes 
 **The repository is public.** Job logs and PR comments are public too, so:
 
 - The plan step prints and posts only the summary: the resource addresses and the `Plan:` line. The full plan, which prints IDs such as the billing account, stays on the runner.
-- A ruleset on `main` requires a pull request and all five `ci` checks. Nobody can push to `main` directly, and nobody can bypass the ruleset. The `production` environment accepts deployments from `main` only.
+- A ruleset on `main` requires a pull request and all six `ci` checks. Nobody can push to `main` directly, and nobody can bypass the ruleset. The `production` environment accepts deployments from `main` only.
 - Workflows from outside contributors wait for approval. Fork pull requests get no OIDC token, so they run `terraform fmt` and `validate` but skip the plan.
 - No workflow uses `pull_request_target`. The default `GITHUB_TOKEN` is read-only, and Actions cannot approve pull requests.
 - Secret scanning with push protection and Dependabot alerts are on.
 - `.dockerignore` keeps the deploy identity's credential file (`gha-creds-*.json`) and `infra/` out of the build context.
 
-Every action is pinned to a commit SHA, not a tag, because a moved tag would run new code with the deploy account.
+#### Pinned dependencies
+
+Every third-party artifact that a build, CI run, deploy or the cluster pulls is named by a commit SHA or content digest, or checked against a pinned hash, because a moved tag would run new code with the deploy account or in the cluster. `scripts/check-pins.sh` (the `pinned dependencies` check, required on `main`) fails a pull request that adds an action, image, chart, module or pnpm reference by tag.
+
+| Artifact | Pinned by | Kept current by |
+|---|---|---|
+| GitHub Actions | commit SHA | Dependabot (`github-actions`) |
+| Node base image, `# syntax` frontend | digest | Dependabot (`docker`, `/`) |
+| Argo CD and Redis images in `deploy/argocd/values.yaml` | `tag@digest` | Dependabot (`docker`, `/deploy/argocd`) |
+| Cloud SQL proxy image | `tag@digest` in the chart's `values.yaml` | Dependabot (`docker`, `/deploy/helm/currencies`) |
+| Postgres in `docker-compose.yaml` | digest | Dependabot (`docker-compose`) |
+| App and migrate images | digest, written by the release | each release |
+| Argo CD Helm chart | OCI digest in the `Makefile`; helm refuses a mismatch | `pins` workflow |
+| GKE Terraform module | git commit (`?ref=<sha>`) | `pins` workflow |
+| Terraform providers | hashes in `.terraform.lock.hcl` | `terraform init -upgrade` by hand |
+| npm packages | integrity hashes in `pnpm-lock.yaml` | by hand |
+| pnpm | `packageManager` with its sha512; corepack checks it in the Dockerfile and in CI | `pins` workflow; `corepack use pnpm@<version>` |
+| terraform and helm CLIs in CI | SHA-256 of the binary, checked by `scripts/verify-tools.sh` | `pins` workflow |
+| BuildKit in CI | digest in `driver-opts` | `pins` workflow |
+| gcloud SDK in CI | exact version | `pins` workflow |
+| Node in CI (`.nvmrc`) | exact version | `pins` workflow |
+
+Dependabot cannot bump a chart in a Makefile, a SHA-pinned module or `packageManager`, so the weekly `pins` workflow (`scripts/outdated-pins.sh`) compares those with their latest release and fails, which emails the repo owner, while any is behind.
+
+Accepted exceptions:
+
+- **The GitHub runner image** (`ubuntu-24.04`) is GitHub's and cannot be pinned. Every tool the jobs rely on for a release is installed and pinned in the job.
+- **The gcloud SDK** is pinned to an exact version but not a hash: setup-gcloud has no checksum input. It downloads over HTTPS from `dl.google.com`.
+- **Node for lint and typecheck** comes from setup-node, which checks no hash. That job only reads code; the shipped images use the digest-pinned base.
+- **Trivy's vulnerability databases** are fetched fresh on purpose: a pinned database would miss new CVEs. The Trivy binary is pinned by the action's SHA and checked against its release checksums.
+- **GKE node images and Cloud SQL's Postgres minor version** are managed by Google with the release channel and maintenance window.
 
 **The base image is pinned too.** The Dockerfile names `node:22.23-alpine@sha256:…` once, in a `node-alpine` stage that the build and runtime stages both start from. The `# syntax` line pins the Dockerfile frontend (`docker/dockerfile:1.29@sha256:…`) the same way. A moved upstream tag therefore changes nothing until a pull request changes the digest. The runtime stage has no `apk upgrade`. On the pinned base it changed 0 of 19 packages, and Trivy found 0 OS vulnerabilities of any severity with or without it. Without it, rebuilding a commit gives the same packages. Alpine fixes arrive with a new node digest instead. `.github/dependabot.yml` checks the Dockerfile and the workflow actions weekly and opens a pull request for each new digest or action SHA. That pull request runs the CI image scan like any other.
 

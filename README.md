@@ -70,8 +70,8 @@ Run `make up` to create everything, then `make verify` to check the public URL.
 | `make infra` | Runs `terraform init` and `terraform apply` in `infra/bootstrap` (the state bucket), then in `infra/main`. Terraform asks for approval before each apply. |
 | `make build` | Builds the `runner` and `migrator` Dockerfile targets for `linux/amd64` and pushes them as `app:<git short sha>` and `migrate:<git short sha>` to the Artifact Registry repo from the `artifact_repo` output. |
 | `make values` | Writes `deploy/helm/currencies/values-production.yaml` from `terraform -chdir=infra/main output -json`. The values are resource names, not secrets, and the file is committed because Argo CD renders the chart from Git. |
-| `make argocd` | Gets cluster credentials through the DNS-based control plane endpoint, installs or upgrades Argo CD (chart `argo/argo-cd` 10.20.3), and applies its projects and the `currencies` Application, which follows `main` with auto-sync off. |
-| `make deploy` | Runs `values` and `argocd`, then `scripts/release.sh sync` and `wait`: sets `HEAD`'s image digests on the Application, syncs `HEAD`, and waits until Argo CD reports the sync Succeeded and the app Healthy with the release's app digest running. Fails if `values-production.yaml` has uncommitted changes. |
+| `make argocd` | Gets cluster credentials through the DNS-based control plane endpoint, installs or upgrades Argo CD (chart `argo/argo-cd` 10.20.3), and applies its projects and the root Application `releases`, which follows the release file on `main`. |
+| `make deploy` | Runs `values` and `argocd`, then `scripts/release.sh pr` and `wait`: opens a PR that pins `HEAD` and its image digests in the release file, waits for it to merge after the required checks, and waits until Argo CD reports `HEAD` Synced and Healthy with the release's app digest running. Fails if `values-production.yaml` has uncommitted changes. |
 | `make verify` | Fetches `https://<hostname>` until the page shows `Bitcoin`, for up to 30 minutes. The first deploy waits for the load balancer and the Google-managed certificate. |
 | `make destroy` | Deletes the Argo CD Applications, then the `currencies` namespace, uninstalls Argo CD, and runs `terraform destroy` on `infra/main`. The state bucket from `infra/bootstrap` stays. |
 | `make up` | Runs `infra`, `build`, and `deploy` in order. |
@@ -95,7 +95,7 @@ Run `make up` to create everything, then `make verify` to check the public URL.
    |   /var/run/secrets/db/url  <- Secret Manager CSI add-on  |
    | Job "currencies-migrate" (Sync hook, prisma migrate)     |
    +----------------------------------------------------------+
-   ns "argocd": Argo CD, syncs main commits that CI releases  
+   ns "argocd": Argo CD, syncs the release file on main      
                        |  private IP, TLS on port 3307
                        v
    Cloud SQL for PostgreSQL 17, REGIONAL (HA), private IP only
@@ -200,28 +200,30 @@ A pull request's author controls the workflow file it runs, so pull requests get
 1. `make build` pushes `app` and `migrate` tagged with the short commit SHA and writes each pushed digest to `.build/<name>.ref` as `<repo>/<name>:<sha>@sha256:<digest>`.
 2. Trivy scans those two refs, with the same HIGH/CRITICAL fixed-only rule as the PR scan. A finding fails the job before anything is released.
 3. `make values` must reproduce the committed `values-production.yaml` from the Terraform outputs, so a release never runs against stale infrastructure names.
-4. `scripts/release.sh sync` sets the two scanned `tag@sha256` refs and the short SHA as Helm parameters on the `currencies` Application and starts an Argo CD sync of this `main` commit. The Application follows `main` with auto-sync off, so nothing else starts a sync.
-5. Argo CD renders the chart at that commit and applies it in sync waves: the ServiceAccount, SecretProviderClass and NetworkPolicies, then the migration Job, then the Deployment and the rest (see [the wave table](#design-choices)). A failed migration stops the sync before the Deployment changes.
-6. `scripts/release.sh wait` passes when the sync of this commit Succeeded, a refresh after it reports the app Healthy, and the Deployment runs the release's app digest. A failed sync fails the step at once; otherwise it times out after 10 minutes.
+4. `scripts/release.sh pr` writes the release file `deploy/argocd/release/currencies.yaml`: the `currencies` Application pinned to this `main` commit for the chart and to the two scanned `tag@sha256` refs. It opens a PR with only that change through the GitHub App, turns on auto-merge, and waits until the PR merges after the five required checks.
+5. Argo CD's root Application `releases` follows `deploy/argocd/release` on `main` and applies the new `currencies` Application, which renders the chart at the pinned commit and applies it in sync waves: the ServiceAccount, SecretProviderClass and NetworkPolicies, then the migration Job, then the Deployment and the rest (see [the wave table](#design-choices)). A failed migration stops the sync before the Deployment changes.
+6. `scripts/release.sh wait` passes when Argo CD reports this commit Synced and Healthy, the sync operation Succeeded, and the Deployment runs the release's app digest. A failed sync fails the step at once; otherwise it times out after 10 minutes.
 7. A smoke check needs 6 consecutive rounds, about 30 seconds, in which `/api/health` reports the new commit and the page shows `Bitcoin`. A response from an old pod that is still draining resets the count, so an old pod cannot pass the check for a broken release.
-8. If the wait or the smoke check fails, `scripts/release.sh revert` takes the newest entry in the Application's sync history that is not this commit, sets its digests again, and syncs its commit. The job waits for Argo CD to run it.
+8. If the wait or the smoke check fails, `scripts/release.sh revert` opens another release PR that restores the previous version of the release file, chart commit included, and the job waits for Argo CD to run it. The revert takes one CI round, about 5 minutes, before Argo CD sees it.
 
 **The deployed image is the scanned image.** The release pins both images by digest, so a re-pushed Artifact Registry tag cannot swap the image between the scan and the rollout. The chart revision is pinned to the same commit, so a chart change on `main` reaches the cluster only in a release whose images passed the scan. The Cloud SQL proxy image is pinned by digest in `values.yaml`.
 
-**Why the digest is not in Git.** Argo CD follows `main` only, and `main` takes changes only through a pull request with the five checks. Three ways were weighed for releasing from `main` alone:
+**Why a bot PR into `main`.** Argo CD follows `main` only, and `main` takes changes only through a pull request with the five checks. Three ways were weighed:
 
-| | Bot PR into `main` | CI starts the sync (chosen for now) | Deploy key bypasses `main`'s ruleset |
+| | Bot PR into `main` (chosen) | CI starts the sync | Deploy key bypasses `main`'s ruleset |
 | --- | --- | --- | --- |
-| How | after the scan, a GitHub App opens a PR that changes only a release values file, auto-merged after the 5 checks; Argo CD auto-syncs `main` | after the scan, `deploy.yml` sets the digests on the Application and syncs the merge commit | `deploy.yml` pushes the release file straight to `main` |
-| Digest in Git | yes | no: it lives on the Application and in its sync history in the cluster | yes |
-| Needs | a GitHub App (created in a browser), repo auto-merge, a second CI round per release, and a filter so the bot's merge does not deploy again | nothing new | a bypass on `main`'s ruleset |
-| Why | the target, once the App exists | works with this repo's settings today: Actions may not create pull requests here, and a PR opened with `GITHUB_TOKEN` does not trigger the required checks | rejected: the key could then push anything to `main` |
+| How | after the scan, a GitHub App opens a PR that changes only the release file, auto-merged after the 5 checks; Argo CD applies it | after the scan, `deploy.yml` sets the digests on the Application and syncs the merge commit | `deploy.yml` pushes the release file straight to `main` |
+| Release in Git | yes, one reviewed commit per release on `main` | no: it lives on the Application and in its sync history in the cluster | yes |
+| Costs | a GitHub App, repo auto-merge, a second CI round per release (and per revert) | a lost cluster loses the release record | the key could push anything to `main` |
+| Verdict | used | used while the App did not exist, then replaced | rejected |
 
-Because the digests live in the cluster, a lost cluster loses the record of which digest ran; Artifact Registry still holds every image under its commit tag, and `make deploy` re-releases `HEAD` from there. The previous design kept the release in Git on a separate `deploy/production` branch; it was removed so that Argo CD reads `main` only.
+The release file is the whole pinned Application, not only the digests. If Argo CD followed `main` for the chart and read only the digests from a file, every chart change would reach the cluster as soon as its PR merged, before the build and the scan, and a revert of the digests would not undo the chart. Pinning the chart commit in the same file keeps both in one release and one revert.
 
-**Why not Argo CD Image Updater.** It would let a controller in the cluster pick the image tag and write it back to Git. Here the image must be exactly the digest that CI scanned, and the chart must come from the same commit. A release started by the job that ran the scan keeps those two facts together.
+Merging a release PR does not start another deploy: `deploy.yml` ignores pushes that change only `deploy/argocd/release/`, and the run that opened the PR waits for Argo CD and checks the result. The App can write contents and pull requests in this repository only. Its key is a secret of the `production` environment, which accepts `main` only, and the token it mints expires after an hour. The bot's PR still needs the five checks; the App cannot bypass the `main` ruleset.
 
-**Argo CD is private and small.** The Argo CD API server is a ClusterIP Service with no Ingress or Gateway. It has no local accounts: the `admin` user is off and its generated password is deleted, because the CI identity can read Secrets in `argocd` and Argo CD has more cluster permissions than CI. Inspect it with `kubectl -n argocd get applications` or `argocd --core`, which go through Kubernetes RBAC. Dex, notifications and ApplicationSets are off. Its pods request 250m CPU and 544 MiB memory in total (application controller 100m/256Mi, repo server 50m/128Mi, API server 50m/96Mi, Redis 50m/64Mi), which fits the two nodes' spare capacity. The `default` AppProject is emptied. The `currencies` project may only deploy into the `currencies` namespace.
+**Why not Argo CD Image Updater.** It would let a controller in the cluster pick the image tag and write it back to Git. Here the image must be exactly the digest that CI scanned, and the chart must come from the same commit. A release written by the job that ran the scan keeps those two facts in one commit.
+
+**Argo CD is private and small.** The Argo CD API server is a ClusterIP Service with no Ingress or Gateway. It has no local accounts: the `admin` user is off and its generated password is deleted, because the CI identity can read Secrets in `argocd` and Argo CD has more cluster permissions than CI. Inspect it with `kubectl -n argocd get applications` or `argocd --core`, which go through Kubernetes RBAC. Dex, notifications and ApplicationSets are off. Its pods request 250m CPU and 544 MiB memory in total (application controller 100m/256Mi, repo server 50m/128Mi, API server 50m/96Mi, Redis 50m/64Mi), which fits the two nodes' spare capacity. The `default` AppProject is emptied. The `releases` project may only create the `currencies` Application, and the `currencies` project may only deploy into the `currencies` namespace.
 
 `terraform apply` is not in CI. Infrastructure changes are reviewed in the PR's plan comment and applied by hand with `make infra`.
 

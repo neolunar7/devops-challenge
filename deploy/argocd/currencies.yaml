@@ -1,7 +1,7 @@
-# The currencies Application, applied by `make argocd`. It follows main with
-# auto-sync off: Argo CD changes the cluster only when scripts/release.sh
-# starts a sync of one main commit, with the scanned image digests set as the
-# Helm parameters image.app, image.migrate and appVersion.
+# One release: the currencies Application pinned to a main commit and to the
+# images that commit built, by digest. deploy/argocd/currencies.yaml is the
+# template; scripts/release.sh fills it and opens a PR that writes the result
+# to deploy/argocd/release/currencies.yaml, which Argo CD applies.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -11,13 +11,20 @@ spec:
   project: currencies
   source:
     repoURL: REPO_URL
-    targetRevision: main
+    # The main commit that was built and scanned, so the chart and the images
+    # in a release always come from the same commit.
+    targetRevision: REVISION
     path: deploy/helm/currencies
     helm:
       releaseName: currencies
       valueFiles: [values-production.yaml]
+      parameters:
+        - {name: image.app, value: APP_IMAGE, forceString: true}
+        - {name: image.migrate, value: MIGRATE_IMAGE, forceString: true}
+        - {name: appVersion, value: APP_VERSION, forceString: true}
   destination:
     server: https://kubernetes.default.svc
     namespace: currencies
   syncPolicy:
+    automated: {prune: true, selfHeal: true}
     syncOptions: [CreateNamespace=true]

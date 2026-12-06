@@ -1,14 +1,19 @@
 # Deploys main through Argo CD: builds and pushes images tagged with the
-# commit, scans the pushed digests, then asks Argo CD to sync this commit with
-# those digests. Argo CD is the only thing that changes the cluster. This job
-# waits for it, smoke-checks the public URL, and syncs the previous release
-# again if either fails.
+# commit, scans the pushed digests, then opens a release PR that pins this
+# commit and those digests in deploy/argocd/release/currencies.yaml, and
+# auto-merges it after the required checks. Argo CD follows that file on main
+# and is the only thing that changes the cluster. This job waits for it,
+# smoke-checks the public URL, and opens a PR that restores the previous
+# release if either fails.
 # Terraform apply is not here; it stays manual.
 name: deploy
 
 on:
   push:
     branches: [main]
+    # Merging a release PR changes only the release file; Argo CD deploys it
+    # and the run that opened the PR checks it, so no second run starts.
+    paths-ignore: [deploy/argocd/release/**]
   workflow_dispatch:
 
 permissions:
@@ -79,18 +84,29 @@ jobs:
       - name: check committed production values
         run: make values && git diff --exit-code -- deploy/helm/currencies/values-production.yaml
 
-      # Sets the scanned digests on the currencies Application and starts a
-      # sync of this commit. The digests are not committed to Git.
-      - name: sync this commit in Argo CD
-        run: make kubeconfig && scripts/release.sh sync
+      # The GitHub App can open PRs here and its PRs run the required checks,
+      # which a PR opened with GITHUB_TOKEN would not. Its key is a secret of
+      # the production environment, which accepts main only.
+      - name: get a GitHub App token for the release PR
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
 
-      # Passes when Argo CD's sync of this commit Succeeded (the migration
-      # Sync hook completed, then the Deployment changed), the app is Healthy,
-      # and the Deployment runs the scanned app digest. A failed sync fails
-      # at once.
+      - name: open the release PR and wait for it to merge
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: scripts/release.sh pr
+
+      # Passes when Argo CD reports this commit Synced and Healthy (the
+      # migration Sync hook completed, then the Deployment changed) and the
+      # Deployment runs the scanned app digest. A failed sync fails at once.
       - name: wait for Argo CD
         id: argocd
-        run: scripts/release.sh wait
+        run: make kubeconfig && scripts/release.sh wait
 
       # Passes only after 6 consecutive rounds (about 30 s) in which
       # /api/health reports this commit and the page shows Bitcoin. A response
@@ -113,9 +129,11 @@ jobs:
           echo "FAILED: https://$host did not serve $want with a working page" >&2; exit 1
 
       # A release that Argo CD could not sync or make healthy, or that does not
-      # serve, is replaced by the last release before it in Argo CD's history.
+      # serve, is undone by another release PR that restores the previous file.
       - name: revert the release
         if: failure() && (steps.argocd.outcome == 'failure' || steps.smoke.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
-          prev=$(scripts/release.sh revert "$GITHUB_SHA" | tee /dev/stderr | awk '/^reverted to:/ {print $3}')
+          prev=$(scripts/release.sh revert | tee /dev/stderr | awk '/^reverted to:/ {print $3}')
           scripts/release.sh wait "$prev"

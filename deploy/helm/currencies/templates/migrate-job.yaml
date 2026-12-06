@@ -33,8 +33,6 @@ spec:
       containers:
         - name: migrate
           image: {{ required "image.migrate is required" .Values.image.migrate }}
-          # Test only: a migration that fails. Reverted in the next PR.
-          command: ["sh", "-c", "echo 'simulated migration failure' >&2; exit 1"]
           env:
             {{- include "currencies.dbEnv" . | nindent 12 }}
             - name: HOME

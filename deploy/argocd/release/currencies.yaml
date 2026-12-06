@@ -13,18 +13,21 @@ spec:
     repoURL: https://github.com/neolunar7/devops-challenge.git
     # The main commit that was built and scanned, so the chart and the images
     # in a release always come from the same commit.
-    targetRevision: 77d943ff6fb74fc2c2f9ebf44a6aa85f1ee81f45
+    targetRevision: 89533c52f0cbfe666b936043e80bc19973cec841
     path: deploy/helm/currencies
     helm:
       releaseName: currencies
       valueFiles: [values-production.yaml]
       parameters:
-        - {name: image.app, value: us-central1-docker.pkg.dev/moonpay-challenge-pc/currencies/app:77d943f@sha256:1cf2dbafe17e5be82fc2ff26cad1a0475c03bbb6293482ef62a0228d162650e6, forceString: true}
-        - {name: image.migrate, value: us-central1-docker.pkg.dev/moonpay-challenge-pc/currencies/migrate:77d943f@sha256:8616431ad6b1a89b2621ca9d40c06313eeecc8610d7bd22b9f0f8e4c5bf2c71d, forceString: true}
-        - {name: appVersion, value: 77d943f, forceString: true}
+        - {name: image.app, value: us-central1-docker.pkg.dev/moonpay-challenge-pc/currencies/app:89533c5@sha256:d6478569b5531c13eb2c6a98f0010bd584d0cd3554e4502006b66904f449803c, forceString: true}
+        - {name: image.migrate, value: us-central1-docker.pkg.dev/moonpay-challenge-pc/currencies/migrate:89533c5@sha256:ad4cea3a94f381bf845db24a67b7c38f6ed6d7d20a689dbc6aa5d8820de4f7ee, forceString: true}
+        - {name: appVersion, value: 89533c5, forceString: true}
   destination:
     server: https://kubernetes.default.svc
     namespace: currencies
   syncPolicy:
     automated: {prune: true, selfHeal: true}
+    # A failed sync is final: deploy.yml reverts it. Argo CD's default of 5
+    # retries held a failed migration for about 9 minutes.
+    retry: {limit: 0}
     syncOptions: [CreateNamespace=true]

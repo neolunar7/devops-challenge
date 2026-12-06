@@ -240,6 +240,23 @@ Every action is pinned to a commit SHA, not a tag, because a moved tag would run
 
 **The base image is pinned too.** The Dockerfile names `node:22.23-alpine@sha256:…` once, in a `node-alpine` stage that the build and runtime stages both start from. The `# syntax` line pins the Dockerfile frontend (`docker/dockerfile:1.29@sha256:…`) the same way. A moved upstream tag therefore changes nothing until a pull request changes the digest. The runtime stage has no `apk upgrade`. On the pinned base it changed 0 of 19 packages, and Trivy found 0 OS vulnerabilities of any severity with or without it. Without it, rebuilding a commit gives the same packages. Alpine fixes arrive with a new node digest instead. `.github/dependabot.yml` checks the Dockerfile and the workflow actions weekly and opens a pull request for each new digest or action SHA. That pull request runs the CI image scan like any other.
 
+### Observability
+
+Cloud Monitoring watches the app with the metrics GKE, the load balancer and Cloud SQL report for free. There is no Managed Prometheus and no extra agent. `infra/main/monitoring.tf` defines everything. Alerts email the notification channel named `currencies-oncall`, which is created by hand in the console so that no address is in this public repository; Terraform looks it up by name.
+
+| Alert | Fires when | Why this threshold | Look first at |
+| --- | --- | --- | --- |
+| `/api/health` failing | the uptime check (USA, Europe, Asia-Pacific, every minute) fails from 2+ regions for 5 minutes | one region failing is usually the checker's network, not the site | pods, the Argo CD Application, the latest deploy run |
+| load balancer 5xx > 5% | 5xx responses are over 5% of requests for 5 minutes | a draining pod or a blip stays well under it | app error logs in Logs Explorer, a release in progress |
+| app container restarting | more than 3 restarts of the `app` container in 15 minutes | one restart heals itself; a crash loop does not | `kubectl describe pod` for OOMKilled or probe failures |
+| Cloud SQL CPU > 80% | for 10 minutes | `db-f1-micro` is shared-core; sustained 80% means queries queue | Query insights |
+| Cloud SQL disk > 80% | for 10 minutes | the 10 GiB disk can grow but never shrink, so act early | table sizes and WAL |
+| Cloud SQL connections > 16 | for 10 minutes | the app role has 20 usable connections, and the pools need 17 at HPA max | pod count and `dbPoolMax` |
+
+Each alert's documentation field repeats the "look first at" column, so it arrives in the email.
+
+The `currencies` dashboard shows LB requests by response class, the 5xx ratio and p95 latency, app CPU and memory as a share of their limits, the number of app pods (the HPA's replicas; the HPA's own metrics need kube-state-metrics, which needs Managed Prometheus), and Cloud SQL CPU and connections. Logs from every pod are already in Cloud Logging.
+
 ### What a real production setup would add
 
 - A required reviewer on pull requests and on the `production` environment. With one maintainer, a required review would block every merge.
@@ -249,7 +266,7 @@ Every action is pinned to a commit SHA, not a tag, because a moved tag would run
 - A Cloud SQL tier with an SLA. `db-f1-micro` is shared-core and has none.
 - Deletion protection on the cluster and the database. Both are off here so `make destroy` works.
 - IAM database authentication instead of a password, and secret rotation.
-- Uptime checks, alerting, and SLOs on the load balancer and the database.
+- SLOs with error budgets, paging (not only email), and app-level metrics such as requests per route and DB pool use.
 - Restore drills for the backups and point-in-time recovery.
 
 ## Cost
@@ -264,6 +281,7 @@ The estimated total is about $128 a month in `us-central1`.
 | Cloud NAT: gateway at $0.0014 per node-hour, one in-use external IP at $0.005 an hour, and $0.045/GB processed | about $6 (Argo CD's Git polling is a few MB a day) |
 | GKE cluster management fee | $0 (the free tier credit covers one zonal cluster) |
 | Artifact Registry storage | about $0.10 |
+| Cloud Monitoring: one uptime check from 3 regions (~131,000 runs a month, under the 1 million free), 6 alert policies, 1 dashboard | $0; alerting is not billed before September 2027, then about $2 a month (6 metric references at $0.35; uptime alerts are free) |
 | Everything else | within free tiers |
 
 Terraform creates a monthly budget of about $125 on the project. It counts usage before credits (`EXCLUDE_ALL_CREDITS`), so it alerts on real usage while free-trial credit pays the bill. The amount is 180,000 KRW, because a budget must use the billing account's currency. It alerts the billing account's IAM recipients at 50%, 90%, and 100%.

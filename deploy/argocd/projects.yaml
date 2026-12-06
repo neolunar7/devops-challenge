@@ -1,6 +1,5 @@
-# `releases` may only create the `currencies` Application in argocd, from this
-# repo. `currencies` may only deploy into the currencies namespace. `default`
-# is emptied so no Application can use it to reach anything else.
+# `currencies` may only deploy into the currencies namespace, from this repo.
+# `default` is emptied so no Application can use it to reach anything else.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
@@ -9,19 +8,6 @@ metadata:
 spec:
   sourceRepos: []
   destinations: []
----
-apiVersion: argoproj.io/v1alpha1
-kind: AppProject
-metadata:
-  name: releases
-  namespace: argocd
-spec:
-  sourceRepos: [REPO_URL]
-  destinations:
-    - {server: https://kubernetes.default.svc, namespace: argocd}
-  clusterResourceWhitelist: []
-  namespaceResourceWhitelist:
-    - {group: argoproj.io, kind: Application}
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject

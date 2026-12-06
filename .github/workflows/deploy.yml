@@ -1,8 +1,8 @@
 # Deploys main through Argo CD: builds and pushes images tagged with the
-# commit, scans the pushed digests, then commits a release (this commit's chart
-# revision and those digests) to the deploy/production branch. Argo CD is the
-# only thing that changes the cluster. This job waits for it, smoke-checks the
-# public URL, and reverts the release commit if either fails.
+# commit, scans the pushed digests, then asks Argo CD to sync this commit with
+# those digests. Argo CD is the only thing that changes the cluster. This job
+# waits for it, smoke-checks the public URL, and syncs the previous release
+# again if either fails.
 # Terraform apply is not here; it stays manual.
 name: deploy
 
@@ -79,33 +79,18 @@ jobs:
       - name: check committed production values
         run: make values && git diff --exit-code -- deploy/helm/currencies/values-production.yaml
 
-      # Only the deploy key may push deploy/production (branch ruleset), and the
-      # key is a secret of the production environment, which accepts main only.
-      - name: set up the deploy key
-        env:
-          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
-        run: |
-          install -d -m 700 ~/.ssh
-          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
-          curl -fsS https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > ~/.ssh/known_hosts
-          {
-            echo "RELEASE_REMOTE=git@github.com:${GITHUB_REPOSITORY}.git"
-            echo "GIT_SSH_COMMAND=ssh -i $HOME/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
-            echo "GIT_AUTHOR_NAME=github-actions[bot]"
-            echo "GIT_AUTHOR_EMAIL=41898282+github-actions[bot]@users.noreply.github.com"
-            echo "GIT_COMMITTER_NAME=github-actions[bot]"
-            echo "GIT_COMMITTER_EMAIL=41898282+github-actions[bot]@users.noreply.github.com"
-          } >> "$GITHUB_ENV"
+      # Sets the scanned digests on the currencies Application and starts a
+      # sync of this commit. The digests are not committed to Git.
+      - name: sync this commit in Argo CD
+        run: make kubeconfig && scripts/release.sh sync
 
-      - name: release to deploy/production
-        run: scripts/release.sh push
-
-      # Passes when Argo CD reports this commit Synced and Healthy (the
-      # migration Sync hook succeeded and the rollout finished) and the
-      # Deployment runs the scanned app digest.
+      # Passes when Argo CD's sync of this commit Succeeded (the migration
+      # Sync hook completed, then the Deployment changed), the app is Healthy,
+      # and the Deployment runs the scanned app digest. A failed sync fails
+      # at once.
       - name: wait for Argo CD
         id: argocd
-        run: make kubeconfig && scripts/release.sh wait
+        run: scripts/release.sh wait
 
       # Passes only after 6 consecutive rounds (about 30 s) in which
       # /api/health reports this commit and the page shows Bitcoin. A response
@@ -127,10 +112,10 @@ jobs:
           done
           echo "FAILED: https://$host did not serve $want with a working page" >&2; exit 1
 
-      # A release that Argo CD could not make healthy, or that does not serve,
-      # is undone in Git; Argo CD then syncs the previous release back.
+      # A release that Argo CD could not sync or make healthy, or that does not
+      # serve, is replaced by the last release before it in Argo CD's history.
       - name: revert the release
         if: failure() && (steps.argocd.outcome == 'failure' || steps.smoke.outcome == 'failure')
         run: |
-          prev=$(scripts/release.sh revert | awk '/^reverted to:/ {print $3}')
+          prev=$(scripts/release.sh revert "$GITHUB_SHA" | tee /dev/stderr | awk '/^reverted to:/ {print $3}')
           scripts/release.sh wait "$prev"

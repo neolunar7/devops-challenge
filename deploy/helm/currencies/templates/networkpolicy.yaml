@@ -1,3 +1,4 @@
+# Sync wave -2, so the migration Job (wave -1) runs under the same rules.
 # GKE Dataplane V2 enforces NetworkPolicy. Everything in
 # the namespace is denied, then each needed flow is opened. Kubelet probes come
 # from the node and are not blocked.
@@ -7,6 +8,8 @@ metadata:
   name: default-deny
   labels:
     {{- include "currencies.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
 spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
@@ -17,6 +20,8 @@ metadata:
   name: app-ingress-from-lb
   labels:
     {{- include "currencies.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
 spec:
   podSelector:
     matchLabels:
@@ -39,6 +44,8 @@ metadata:
   name: egress
   labels:
     {{- include "currencies.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
 spec:
   podSelector:
     matchLabels:

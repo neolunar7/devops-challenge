@@ -101,7 +101,7 @@ jobs:
         run: scripts/release.sh push
 
       # Passes when Argo CD reports this commit Synced and Healthy (the
-      # migration PreSync hook succeeded and the rollout finished) and the
+      # migration Sync hook succeeded and the rollout finished) and the
       # Deployment runs the scanned app digest.
       - name: wait for Argo CD
         id: argocd

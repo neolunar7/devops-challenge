@@ -93,7 +93,7 @@ Run `make up` to create everything, then `make verify` to check the public URL.
    |   app (Next.js, :3000)                                   |
    |   cloud-sql-proxy native sidecar (127.0.0.1:5432)        |
    |   /var/run/secrets/db/url  <- Secret Manager CSI add-on  |
-   | Job "currencies-migrate" (PreSync hook, prisma migrate)  |
+   | Job "currencies-migrate" (Sync hook, prisma migrate)     |
    +----------------------------------------------------------+
    ns "argocd": Argo CD, syncs the release on deploy/production
                        |  private IP, TLS on port 3307
@@ -105,9 +105,15 @@ The app pods reach Google APIs through Private Google Access. Cloud NAT gives th
 
 ### Design choices
 
-**The migration is a hook Job.** The Job runs `prisma migrate deploy` once per release as a Helm `pre-install,pre-upgrade` hook, which Argo CD runs as a PreSync hook. Argo CD waits for it to finish before it changes the Deployment. A failed migration fails the release, and the old pods keep serving. An init container would run the migration in every pod, on every restart and scale-up, and several pods would race for the migration lock. Because old pods serve while the Job runs, each migration must stay compatible with the previous app version.
+**The migration is an Argo CD Sync hook.** The Job runs `prisma migrate deploy` once per release. Argo CD applies the chart in sync waves and waits for each wave to be healthy before the next:
 
-**The ServiceAccount and SecretProviderClass are hooks too.** Argo CD runs PreSync hooks before it applies normal resources. On the first install a normal ServiceAccount would not exist yet, and the Job pod could not start. Both objects are hooks with weight `-10`, so they exist before the Job at weight `0` (Argo CD reads Helm hook weights as sync waves). Their delete policy is `before-hook-creation`, so Argo CD recreates them on every sync and they always match the current values. Running pods keep working through the recreate because Workload Identity binds the account by name, and the CSI driver reads the SecretProviderClass only when it mounts the volume. Argo CD does not track hook objects as part of the application, so `make destroy` deletes the namespace. A `pre-install`-only hook would avoid the recreate, but it would never pick up a changed `gsaEmail` or `dbUrlSecret`.
+| Wave | Objects | Why here |
+| --- | --- | --- |
+| -2 | ServiceAccount, SecretProviderClass, NetworkPolicies | the Job pod needs the account and the secret volume, and runs under the same network rules as the app |
+| -1 | Job `currencies-migrate` (`argocd.argoproj.io/hook: Sync`) | a hook is recreated on every sync, so the migration runs once per release; Argo CD waits for the Job to complete |
+| 0 | Deployment, Service, HPA, PDB, Gateway, routes and policies | the new pods start only after the migration succeeded |
+
+A failed migration fails the sync before wave 0, and the old pods keep serving. An init container would run the migration in every pod, on every restart and scale-up, and several pods would race for the migration lock. Because old pods serve while the Job runs, each migration must stay compatible with the previous app version. The Job's delete policy is `BeforeHookCreation`, so the finished Job stays until the next sync and its result can be read. The chart has no Helm hooks: Argo CD renders it with `helm template`, and the ServiceAccount and SecretProviderClass are normal objects that Argo CD tracks, updates in place and prunes.
 
 **The Cloud SQL Auth Proxy is a native sidecar.** It is an init container with `restartPolicy: Always`. Its startup probe must pass before the app or the migration starts. Kubernetes stops it only after the main container exits. The app keeps its database connection while it drains, and the Job completes when the migration exits. The proxy connects over private IP with IAM-authorized TLS, and Cloud SQL rejects direct connections (`connector_enforcement = REQUIRED`). The proxy has startup and liveness probes but no readiness probe, so a database outage does not take every pod out of the load balancer.
 
@@ -195,7 +201,7 @@ A pull request's author controls the workflow file it runs, so pull requests get
 2. Trivy scans those two refs, with the same HIGH/CRITICAL fixed-only rule as the PR scan. A finding fails the job before anything is released.
 3. `make values` must reproduce the committed `values-production.yaml` from the Terraform outputs, so a release never runs against stale infrastructure names.
 4. `scripts/release.sh push` commits one file, `production/currencies.yaml`, to the `deploy/production` branch: the `currencies` Argo CD Application pinned to this `main` commit for the chart and to the two scanned `tag@sha256` refs.
-5. Argo CD's root Application `releases` follows that branch and applies the new `currencies` Application, which syncs the chart. The ServiceAccount, the SecretProviderClass and the migration Job are Helm `pre-install,pre-upgrade` hooks, which Argo CD runs as PreSync hooks, before any other resource. A failed migration stops the sync before the Deployment changes.
+5. Argo CD's root Application `releases` follows that branch and applies the new `currencies` Application, which syncs the chart. Argo CD applies it in sync waves: the ServiceAccount, SecretProviderClass and NetworkPolicies, then the migration Job, then the Deployment and the rest (see [the wave table](#design-choices)). A failed migration stops the sync before the Deployment changes.
 6. `scripts/release.sh wait` passes when Argo CD reports this commit Synced and Healthy, the sync operation Succeeded, and the Deployment runs the release's app digest. It times out after 10 minutes.
 7. A smoke check needs 6 consecutive rounds, about 30 seconds, in which `/api/health` reports the new commit and the page shows `Bitcoin`. A response from an old pod that is still draining resets the count, so an old pod cannot pass the check for a broken release.
 8. If the wait or the smoke check fails, `scripts/release.sh revert` commits a revert of the release on `deploy/production`, and the job waits for Argo CD to run the previous release again.

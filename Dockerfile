@@ -8,8 +8,11 @@ FROM node-alpine AS base
 ENV PNPM_HOME=/pnpm \
     NEXT_TELEMETRY_DISABLED=1 \
     CHECKPOINT_DISABLE=1
-RUN corepack enable && corepack prepare pnpm@10.34.9 --activate
 WORKDIR /app
+# pnpm's version and hash come from packageManager in package.json; corepack
+# refuses a download that does not match the hash.
+COPY package.json ./
+RUN corepack enable && corepack install
 
 FROM base AS manifests
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml prisma.config.ts ./

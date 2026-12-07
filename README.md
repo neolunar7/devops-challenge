@@ -47,13 +47,27 @@ If you use AI tools to assist with this challenge, please bring the prompts you 
 
 Good luck! :four_leaf_clover:
 
+## Running locally
+
+Docker Compose builds both Dockerfile targets and starts Postgres, runs the migrations once, then starts the app:
+
+```bash
+docker compose up --build
+```
+
+Open http://localhost:3000. `curl localhost:3000/api/health` returns `{"status":"ok","version":"unknown"}` (the version is set only on GKE). The `migrate` service runs `prisma migrate deploy` and exits, and the `nextjs` service starts only after it succeeds. `docker compose down -v` stops everything and deletes the database volume.
+
 ## Deploying to GKE
 
 The app runs on a GKE Standard cluster in `us-central1` (zonal control plane in `us-central1-c`, two `e2-custom-2-4096` nodes in zones c and f) behind a global external Application Load Balancer. Terraform in `infra/` creates the cloud resources, with the cluster built by the official [`terraform-google-modules/kubernetes-engine`](https://registry.terraform.io/modules/terraform-google-modules/kubernetes-engine/google/latest/submodules/private-cluster) `private-cluster` module. Argo CD in the cluster deploys the Helm chart in `deploy/helm/currencies`. The `Makefile` runs all of it.
 
 ### Prerequisites
 
-- A Google Cloud project `moonpay-challenge-pc` with billing enabled, and Owner on it.
+- Owner on the Google Cloud project `moonpay-challenge-pc`, with billing enabled. The project is fixed in the code, so `make up` works only there. To deploy into another project, change it in:
+  - `project_id` in `infra/bootstrap/main.tf` and `infra/main/main.tf`
+  - the state bucket in `infra/main/versions.tf` (`<project>-tfstate`; a Terraform backend cannot read variables)
+  - `github_repository` in `infra/bootstrap/main.tf`, if the fork is not `neolunar7/devops-challenge`
+  - the Workload Identity provider (it holds the project number) and the service account emails in `.github/workflows/ci.yml` and `deploy.yml`
 - `gcloud`, logged in with `gcloud auth login` and `gcloud auth application-default login`.
 - `gke-gcloud-auth-plugin` (`gcloud components install gke-gcloud-auth-plugin`).
 - `terraform` 1.15, `docker` with `buildx`, `helm` (tested with 4.3), `kubectl`, and `jq`.

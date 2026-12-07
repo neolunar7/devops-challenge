@@ -100,17 +100,26 @@ revert() {
 }
 
 wait_release() {
-  local sha deadline s want
+  local sha deadline s want since retried=
   sha=$(commit "${1:-}")
+  # When the release file last changed on main. A sync that started before
+  # then belongs to an earlier attempt, such as a failed release of the same
+  # commit that was reverted, and must not decide this one. Argo CD's
+  # automated sync does not retry a revision whose last attempt failed, so
+  # that case gets one sync requested here (RETRY).
+  git fetch -q origin main
+  since=$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd origin/main -- "$FILE")
   deadline=$((SECONDS + TIMEOUT_S))
   while [ "$SECONDS" -lt "$deadline" ]; do
     # Ask Argo CD to read main now instead of at its next poll.
     kubectl -n argocd annotate application releases argocd.argoproj.io/refresh=normal --overwrite >/dev/null
-    s=$(kubectl -n argocd get application currencies -o json 2>/dev/null | jq -r --arg sha "$sha" '
+    s=$(kubectl -n argocd get application currencies -o json 2>/dev/null | jq -r --arg sha "$sha" --arg since "$since" '
       [ .spec.source.targetRevision, .status.sync.revision, .status.sync.status, .status.health.status,
-        (.status.operationState.operation.sync.revision // ""), (.status.operationState.phase // "none") ]
-      as [$want, $rev, $sync, $health, $oprev, $op]
-      | (if $oprev == $sha and ($op == "Failed" or $op == "Error") then "FAILED"
+        (.status.operationState.operation.sync.revision // ""), (.status.operationState.phase // "none"),
+        (.status.operationState.startedAt // "") ]
+      as [$want, $rev, $sync, $health, $oprev, $op, $opstart]
+      | (if $oprev == $sha and ($op == "Failed" or $op == "Error") and $opstart >= $since then "FAILED"
+         elif $want == $sha and $oprev == $sha and ($op == "Failed" or $op == "Error") then "RETRY"
          # A revert to a release that is still live needs no new sync, so the
          # last operation can belong to another commit; it only must be over.
          elif $want == $sha and $rev == $sha and $sync == "Synced" and $health == "Healthy"
@@ -119,6 +128,12 @@ wait_release() {
         + " target=\($want[0:7]) synced=\($rev[0:7]) sync=\($sync) health=\($health) op=\($op)"' || echo "WAIT no application yet")
     echo "$s"
     case $s in
+      RETRY*)
+        if [ -z "$retried" ]; then
+          retried=1
+          kubectl -n argocd patch application currencies --type merge -p \
+            "{\"operation\":{\"initiatedBy\":{\"username\":\"release.sh\"},\"sync\":{\"revision\":\"$sha\",\"prune\":true,\"syncOptions\":[\"CreateNamespace=true\"]}}}" >/dev/null
+        fi ;;
       FAILED*) echo "FAILED: Argo CD could not sync $(git rev-parse --short "$sha")" >&2; return 1 ;;
       OK*)
         want=$(kubectl -n argocd get application currencies -o jsonpath='{.spec.source.helm.parameters[?(@.name=="image.app")].value}')

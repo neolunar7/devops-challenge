@@ -48,4 +48,5 @@ spec:
       volumes:
         {{- include "currencies.dbVolume" . | nindent 8 }}
         - name: tmp
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: {{ .Values.emptyDirSizeLimit }}

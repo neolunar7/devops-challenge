@@ -313,6 +313,7 @@ The `currencies` dashboard shows LB requests by response class, the 5xx ratio an
 - SLOs with error budgets, paging (not only email), and app-level metrics such as requests per route and DB pool use.
 - Restore drills for the backups and point-in-time recovery.
 - A staging environment. The same chart with its own values, on its own cluster and database, and a release that promotes only the digests that passed staging. Here it would roughly double the cost, and the GKE free-tier credit covers one zonal cluster only.
+- External Secrets Operator, once secrets come from more than one backend (Vault, another cloud) or a third-party app needs them as environment variables. It copies each value into a Kubernetes Secret, so a new pod still starts while Secret Manager is down. The cost is that the value then sits in etcd and anyone who can read Secrets in the namespace can read it, and one controller identity holds access to every secret. With one secret in Secret Manager, the CSI add-on keeps the password out of the Kubernetes API.
 
 ## Cost
 

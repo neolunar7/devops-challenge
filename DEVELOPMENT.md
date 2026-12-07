@@ -70,7 +70,7 @@ The app will be available at [http://localhost:3000](http://localhost:3000).
 │   └── migrations/       # SQL migrations
 ├── prisma.config.ts      # Prisma configuration
 ├── docker-compose.yaml   # PostgreSQL + Next.js services
-└── Dockerfile            # Production container (you need to create this)
+└── Dockerfile            # Production images: runner (app) and migrator
 ```
 
 ## Environment Variables
@@ -106,6 +106,6 @@ This project uses Prisma 7's driver adapter architecture with `node-postgres` fo
 # Start PostgreSQL only
 docker compose up -d postgres
 
-# Start full stack (requires Dockerfile)
-docker compose up -d
+# Start full stack: Postgres, migrations, then the app on :3000
+docker compose up -d --build
 ```

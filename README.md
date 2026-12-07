@@ -312,6 +312,7 @@ The `currencies` dashboard shows LB requests by response class, the 5xx ratio an
 - IAM database authentication instead of a password, and secret rotation.
 - SLOs with error budgets, paging (not only email), and app-level metrics such as requests per route and DB pool use.
 - Restore drills for the backups and point-in-time recovery.
+- A staging environment. The same chart with its own values, on its own cluster and database, and a release that promotes only the digests that passed staging. Here it would roughly double the cost, and the GKE free-tier credit covers one zonal cluster only.
 
 ## Cost
 

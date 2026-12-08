@@ -229,7 +229,7 @@ A pull request's author controls the workflow file it runs, so pull requests get
 - `helm lint --strict` and `helm template` with placeholder values.
 - `terraform fmt -check`, `validate`, and `plan` on `infra/main`. The plan is posted as a PR comment.
 
-`.github/workflows/deploy.yml` runs on every push to `main`. It builds and scans in GitHub Actions, then asks Argo CD to sync that commit with the scanned digests. Argo CD is the only thing that changes the cluster. No workflow runs `helm upgrade`, and Helm's own release records were removed when Argo CD took over.
+`.github/workflows/deploy.yml` runs on every push to `main`, except a push that changes only Markdown files or only the release file. Markdown files are in `.dockerignore`, so a docs-only push has nothing to release, and the next code release deploys the latest `main`. It builds and scans in GitHub Actions, then asks Argo CD to sync that commit with the scanned digests. Argo CD is the only thing that changes the cluster. No workflow runs `helm upgrade`, and Helm's own release records were removed when Argo CD took over.
 
 1. `make build` pushes `app` and `migrate` tagged with the short commit SHA and writes each pushed digest to `.build/<name>.ref` as `<repo>/<name>:<sha>@sha256:<digest>`.
 2. Trivy scans those two refs, with the same HIGH/CRITICAL fixed-only rule as the PR scan. A finding fails the job before anything is released.

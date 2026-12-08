@@ -13,15 +13,15 @@ spec:
     repoURL: https://github.com/neolunar7/devops-challenge.git
     # The main commit that was built and scanned, so the chart and the images
     # in a release always come from the same commit.
-    targetRevision: 3b00a44abef98e2e77579421b01f0bff359d2447
+    targetRevision: 318fde9f916c654750d73bb3329f1b95b3fa1fe5
     path: deploy/helm/currencies
     helm:
       releaseName: currencies
       valueFiles: [values-production.yaml]
       parameters:
-        - {name: image.app, value: us-central1-docker.pkg.dev/moonpay-challenge-pc/currencies/app:3b00a44@sha256:f4d1456d51a5c720a2631086e4b4b968ccbf77970ddb6804109dca5f3011bf23, forceString: true}
-        - {name: image.migrate, value: us-central1-docker.pkg.dev/moonpay-challenge-pc/currencies/migrate:3b00a44@sha256:78d79f21c2dcfada8750cdbae049dbf8aa550bf3d2f2210dc7d8b1ef7eb1d856, forceString: true}
-        - {name: appVersion, value: 3b00a44, forceString: true}
+        - {name: image.app, value: us-central1-docker.pkg.dev/moonpay-challenge-pc/currencies/app:318fde9@sha256:cb29e2e233238de6d568ba7a5d22877d2033e13223aef48a7f97b8d327f61b9b, forceString: true}
+        - {name: image.migrate, value: us-central1-docker.pkg.dev/moonpay-challenge-pc/currencies/migrate:318fde9@sha256:ceb9aa8b37daa60fd6f5e734626344d0d669dd109d45b4fb83772527e9c46d3f, forceString: true}
+        - {name: appVersion, value: 318fde9, forceString: true}
   destination:
     server: https://kubernetes.default.svc
     namespace: currencies

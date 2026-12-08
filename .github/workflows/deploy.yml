@@ -13,7 +13,9 @@ on:
     branches: [main]
     # Merging a release PR changes only the release file; Argo CD deploys it
     # and the run that opened the PR checks it, so no second run starts.
-    paths-ignore: [deploy/argocd/release/**]
+    # Markdown files are in .dockerignore, so a docs-only push builds the
+    # same app and has nothing to release.
+    paths-ignore: [deploy/argocd/release/**, '**.md']
   workflow_dispatch:
 
 permissions:

@@ -332,6 +332,8 @@ The `currencies` dashboard shows LB requests by response class, the 5xx ratio an
 - IAM database authentication instead of a password, and secret rotation.
 - SLOs with error budgets, paging (not only email), and app-level metrics such as requests per route and DB pool use.
 - Restore drills for the backups and point-in-time recovery.
+- A staging environment on its own cluster and database, with releases that promote only digests that passed staging. Here it would roughly double the cost.
+- External Secrets Operator, once secrets come from more than one backend or an app needs them as environment variables. It copies values into Kubernetes Secrets, so with one secret the CSI add-on stays simpler and keeps the password out of the Kubernetes API.
 
 ## Cost
 

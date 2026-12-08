@@ -117,6 +117,24 @@ Run `make up` to create everything, then `make verify` to check the public URL.
 
 The app pods reach Google APIs through Private Google Access. Cloud NAT gives the cluster outbound internet access, which Argo CD needs to pull its images and read GitHub. The app and migration pods cannot use it: their egress NetworkPolicy allows only DNS, the GKE metadata server, Cloud SQL on 3307, and 443 to `private.googleapis.com` (`199.36.153.8/30`). The pods' `hostAliases` resolve `sqladmin.googleapis.com`, the one Google API the Cloud SQL proxy calls, to that range.
 
+### Technology choices
+
+Each row names the alternative that was weighed and why this one won. The sections after this one give the measured details.
+
+| Area | Chosen | Alternatives | Why |
+| --- | --- | --- | --- |
+| Deploy | Argo CD (pull) | `helm upgrade` from CI (push) | No workflow writes to the cluster: CI only commits the release file, and Argo CD applies it. `ci-deploy` keeps `roles/container.developer` to read rollout status. Argo CD reverts manual changes (`selfHeal`) and deletes objects removed from the chart (`prune`). Sync waves run the migration Job before the Deployment changes (see [the wave table](#design-choices)). |
+| Packaging | Helm chart | Kustomize | For one app in one environment both work. Helm is chosen for the expected next steps: more apps that share one chart with their own values, and per-environment options. Today the chart is specific to this app (Cloud SQL proxy, migration Job). Sharing it would move those behind values. Argo CD renders it with `helm template`, so no Helm release state lives in the cluster. |
+| Cluster | GKE Standard, zonal control plane, nodes in 2 zones | Autopilot, regional control plane, local kind | Autopilot could not place nodes in a second zone under the free-trial SSD quota (see [Cost](#cost)). A regional control plane costs $73 a month, and the free tier covers one zonal cluster. Losing the control-plane zone stops changes, not the running app. |
+| TLS and hostname | Certificate Manager cert on `<ip>.sslip.io` | own domain in Cloud DNS | The challenge has no domain. sslip.io resolves to the static IP, so a Google-managed certificate can be issued. A real setup would use its own domain. |
+| Database | Cloud SQL for PostgreSQL, HA | Postgres StatefulSet in the cluster | Google runs failover, backups and minor upgrades. A StatefulSet would need a replication operator, backup jobs and disk handling across zones. |
+| DB connection | Cloud SQL Auth Proxy sidecar, private IP, connector required | direct TCP with a password only | Only an identity with `roles/cloudsql.client` can connect, so a leaked password alone is not enough (see [the database section](#design-choices)). |
+| Secrets | Secret Manager, mounted by the GKE CSI add-on | Kubernetes Secret | The password never becomes a Kubernetes Secret. The add-on is managed by GKE, so there is no extra controller to run or upgrade. |
+| Cloud auth | Workload Identity (pods) and Workload Identity Federation (GitHub Actions) | service account JSON keys | No long-lived key exists to leak or rotate. |
+| Image scan | Trivy, fail on fixed HIGH/CRITICAL | no scan, fail on all findings | Failing on unfixed findings would block every release on CVEs nobody can fix yet. The deploy job scans the exact digest that it releases. |
+| Infra changes | Terraform, applied by hand with `make infra` | `terraform apply` in CI | Apply needs project-wide admin rights. CI has only `ci-plan` (read) and `ci-deploy` (images and GKE). The plan is reviewed in the PR comment. |
+| Monitoring | Cloud Monitoring with built-in GKE, LB and Cloud SQL metrics | Managed Prometheus | No agent and no extra cost for an app of this size. See [Observability](#observability) for what it does not cover. |
+
 ### Design choices
 
 **The migration is an Argo CD Sync hook.** The Job runs `prisma migrate deploy` once per release. Argo CD applies the chart in sync waves and waits for each wave to be healthy before the next:

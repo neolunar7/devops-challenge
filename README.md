@@ -131,6 +131,8 @@ A failed migration fails the sync before wave 0, and the old pods keep serving. 
 
 **The Cloud SQL Auth Proxy is a native sidecar.** It is an init container with `restartPolicy: Always`. Its startup probe must pass before the app or the migration starts. Kubernetes stops it only after the main container exits. The app keeps its database connection while it drains, and the Job completes when the migration exits. The proxy connects over private IP with IAM-authorized TLS, and Cloud SQL rejects direct connections (`connector_enforcement = REQUIRED`). The proxy has startup and liveness probes but no readiness probe, so a database outage does not take every pod out of the load balancer.
 
+**The app container has only a readiness probe.** `/api/health` returns a static response, so a startup or liveness probe on it would check the same thing as readiness. The app boots in about a second, so a startup probe protects nothing. A crash or a V8 heap OOM exits the process, and the kubelet restarts it without a liveness probe. A liveness probe would only add restarts when the event loop is slow under load, after readiness has already taken the pod out of the load balancer.
+
 **The database URL comes from Secret Manager.** The GKE Secret Manager add-on mounts the secret as `/var/run/secrets/db/url`. The app and the migrator read it through `POSTGRES_PRISMA_URL_FILE`. No Kubernetes Secret holds the password. Pods get Google credentials through Workload Identity, so no pod mounts a Kubernetes API token.
 
 **Pod deletion drops no requests.** It works like Spring Boot's `server.shutdown=graceful`. A traced deletion under 20 requests a second, with one slow request held over the moment of `SIGTERM`, measured this sequence:
@@ -292,7 +294,7 @@ Cloud Monitoring watches the app with the metrics GKE, the load balancer and Clo
 | --- | --- | --- | --- |
 | `/api/health` failing | the uptime check (USA, Europe, Asia-Pacific, every minute) fails from 2+ regions for 5 minutes | one region failing is usually the checker's network, not the site | pods, the Argo CD Application, the latest deploy run |
 | load balancer 5xx > 5% | 5xx responses are over 5% of requests for 5 minutes | a draining pod or a blip stays well under it | app error logs in Logs Explorer, a release in progress |
-| app container restarting | more than 3 restarts of the `app` container in 15 minutes | one restart heals itself; a crash loop does not | `kubectl describe pod` for OOMKilled or probe failures |
+| app container restarting | more than 3 restarts of the `app` container in 15 minutes | one restart heals itself; a crash loop does not | `kubectl describe pod` for OOMKilled or the exit code of the last crash |
 | Cloud SQL CPU > 80% | for 10 minutes | `db-f1-micro` is shared-core; sustained 80% means queries queue | Query insights |
 | Cloud SQL disk > 80% | for 10 minutes | the 10 GiB disk can grow but never shrink, so act early | table sizes and WAL |
 | Cloud SQL connections > 16 | for 10 minutes | the app role has 20 usable connections, and the pools need 17 at HPA max | pod count and `dbPoolMax` |

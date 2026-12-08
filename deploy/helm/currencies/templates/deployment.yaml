@@ -64,20 +64,11 @@ spec:
             # so the kernel OOM-kills the pod before V8 ever collects at its limit.
             - name: NODE_OPTIONS
               value: "--max-old-space-size={{ .Values.nodeMaxOldSpaceMb }}"
-          startupProbe:
-            httpGet: {path: /api/health, port: http}
-            periodSeconds: 2
-            failureThreshold: 30
           readinessProbe:
             httpGet: {path: /api/health, port: http}
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 2
-          livenessProbe:
-            httpGet: {path: /api/health, port: http}
-            periodSeconds: 10
-            timeoutSeconds: 3
-            failureThreshold: 3
           lifecycle:
             preStop:
               sleep:

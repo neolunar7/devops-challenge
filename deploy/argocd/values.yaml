@@ -44,7 +44,7 @@ redis:
     # Docker Hub rather than the chart's ECR Public mirror: Dependabot's proxy
     # cannot reach ecr-public.aws.com. Same image, same digest.
     repository: docker.io/library/redis
-    tag: 8.6.4-alpine@sha256:2cc044fc5a07c9b701f8f1255a309ae9ad7856e694ac03513bf3648c01e40763
+    tag: 8.12.1-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
   resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {memory: 128Mi}
